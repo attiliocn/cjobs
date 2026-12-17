@@ -34,6 +34,19 @@ cj update --check   # only report whether a newer version exists
 cj update           # install it (same as: cj --update)
 ```
 
+Manual update with `uv` (without the built-in updater):
+
+```bash
+# Reinstall from the repository (forces fetching the latest commit of the branch)
+uv tool install --reinstall git+https://github.com/attiliocn/cjobs.git@refactor
+
+# Or, if the repository is private, via SSH
+uv tool install --reinstall git+ssh://git@github.com/attiliocn/cjobs.git@refactor
+
+# Once published to PyPI
+uv tool upgrade cjobs
+```
+
 For local development:
 
 ```bash
