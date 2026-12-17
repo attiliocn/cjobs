@@ -1,4 +1,4 @@
-# cjobs (`v0.4.1`)
+# cjobs (`v0.5.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -50,15 +50,22 @@ cjobs doctor
 cjobs config show
 ```
 
-### 2. Manage Software / Containers (Login Node)
+### 2. Manage Software, Multi-Source Paths & Cluster Modules (Login Node)
 
 ```bash
-# Optional: sync from configured rclone remote into persistent $HOME directory
+# Add multiple persistent sources (personal $HOME, shared read-only group folder, rclone Drive)
+cjobs software source add home ~/software
+cjobs software source add group /groups/lab/containers --readonly
+cjobs software source add gdrive ~/cjobs-software/gdrive --remote sintcatmol:containers
+cjobs software source list
+
+# Sync configured rclone remote(s) into persistent $HOME cache
 cjobs software sync
 
-# Register aliases for containers or binaries in $HOME
+# Register aliases and inspect artifacts across all sources + cluster `module avail`
 cjobs software add orca611 orca orca-611.sif --description "ORCA 6.1.1 container"
-cjobs software list
+cjobs software list --modules
+cjobs software modules orca
 ```
 
 ### 3. Generate and Submit Jobs
