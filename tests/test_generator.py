@@ -1,0 +1,176 @@
+"""Tests for Jinja2 script generation, bash syntax, shellcheck, and CLI commands."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from cjobs.cli import app
+from cjobs.config import (
+    CjobsConfig,
+    ClusterProfile,
+    ContainerConfig,
+    ScratchConfig,
+    SoftwareStoreConfig,
+    save_config,
+)
+from cjobs.generator import GenerationError, JobSpec, generate_jobs
+from cjobs.software import ResolvedArtifact
+
+runner = CliRunner()
+
+
+def _assert_valid_bash(script_path: Path) -> None:
+    proc = subprocess.run(["bash", "-n", str(script_path)], capture_output=True, text=True)
+    assert proc.returncode == 0, f"bash -n failed for {script_path}:\n{proc.stderr}"
+
+    shellcheck = shutil.which("shellcheck")
+    if shellcheck:
+        sc = subprocess.run(
+            [shellcheck, "-s", "bash", "-e", "SC2034", str(script_path)],
+            capture_output=True,
+            text=True,
+        )
+        assert sc.returncode == 0, f"shellcheck failed:\n{sc.stdout}\n{sc.stderr}"
+
+
+@pytest.mark.parametrize("scheduler", ["slurm", "pbs-pro"])
+@pytest.mark.parametrize("mode", ["single", "array", "massive"])
+@pytest.mark.parametrize("software", ["orca", "gaussian", "xtb", "crest"])
+def test_generate_all_combinations_valid_bash(
+    tmp_path: Path,
+    scheduler: str,
+    mode: str,
+    software: str,
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    sw_dir = tmp_path / "software"
+    sw_dir.mkdir()
+    artifact_file = sw_dir / f"{software}.sif"
+    artifact_file.write_text("fake container")
+
+    ext = {"orca": ".inp", "gaussian": ".gjf", "xtb": ".xyz", "crest": ".xyz"}[software]
+    inp1 = work_dir / f"mol1{ext}"
+    inp2 = work_dir / f"mol2{ext}"
+    inp1.write_text("input 1\n")
+    inp2.write_text("input 2\n")
+
+    profile = ClusterProfile(
+        scheduler=scheduler,  # type: ignore[arg-type]
+        containers=ContainerConfig(runtime="apptainer", module_load=["apptainer"]),
+        software_store=SoftwareStoreConfig(local_dir=str(sw_dir)),
+        default_partition="compute",
+    )
+    artifact = ResolvedArtifact(alias=None, software=software, kind="container", path=artifact_file)
+    spec = JobSpec(
+        profile_name="default",
+        profile=profile,
+        artifact=artifact,
+        software=software,
+        mode=mode,  # type: ignore[arg-type]
+        inputs=[inp2, inp1],
+        work_dir=work_dir,
+        job_name="batch1",
+        nodes=1,
+        ntasks=4,
+        mem_gb=32,
+        walltime_hours=24.0,
+        extra_flags="--gfn 2 --opt" if software in ("xtb", "crest") else "",
+    )
+    batch = generate_jobs(spec)
+    assert len(batch.scripts) == (2 if mode == "single" else 1)
+    for script in batch.scripts:
+        _assert_valid_bash(script)
+        text = script.read_text(encoding="utf-8")
+        assert "module load apptainer" in text
+        if software == "orca":
+            assert "MKL_NUM_THREADS=1" in text
+            assert "OMP_NUM_THREADS=1" in text
+        else:
+            assert "MKL_NUM_THREADS=4" in text
+        if scheduler == "slurm":
+            assert "#SBATCH --signal=B:TERM@60" in text
+        else:
+            assert "#PBS -l select=1:ncpus=4:mem=32gb" in text
+
+    if mode in ("array", "massive"):
+        assert batch.csv_file is not None
+        assert batch.csv_file.read_text() == f"1,mol1{ext}\n2,mol2{ext}\n"
+
+
+def test_multinode_blocked_when_profile_disallows(tmp_path: Path) -> None:
+    inp = tmp_path / "water.inp"
+    inp.write_text("! pal4\n%maxcore 4000\n")
+    art = tmp_path / "orca.sif"
+    art.write_text("sif")
+    profile = ClusterProfile(
+        scratch=ScratchConfig(topology="node-local"),
+        multinode_supported=False,
+    )
+    spec = JobSpec(
+        profile_name="default",
+        profile=profile,
+        artifact=ResolvedArtifact(alias=None, software="orca", kind="container", path=art),
+        software="orca",
+        mode="single",
+        inputs=[inp],
+        work_dir=tmp_path,
+        job_name="water",
+        nodes=2,
+        ntasks=4,
+        mem_gb=32,
+        walltime_hours=1.0,
+    )
+    with pytest.raises(GenerationError, match="Multi-node jobs"):
+        generate_jobs(spec)
+
+
+def test_cli_init_gen_auto_orca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg_file = tmp_path / "config.toml"
+    sw_dir = tmp_path / "software"
+    sw_dir.mkdir()
+    orca_bin = sw_dir / "orca"
+    orca_bin.write_text("#!/bin/bash\n")
+    orca_bin.chmod(0o755)
+
+    cfg = CjobsConfig(
+        profiles={
+            "default": ClusterProfile(
+                software_store=SoftwareStoreConfig(local_dir=str(sw_dir)),
+            )
+        }
+    )
+    save_config(cfg, cfg_file)
+
+    work_dir = tmp_path / "calc"
+    work_dir.mkdir()
+    (work_dir / "water2.inp").write_text("! pal4\n%maxcore 8000\n")
+    (work_dir / "water10.inp").write_text("! pal4\n%maxcore 8000\n")
+    monkeypatch.chdir(work_dir)
+
+    res = runner.invoke(
+        app,
+        [
+            "gen",
+            "orca",
+            "--artifact",
+            "orca",
+            "--mode",
+            "array",
+            "--name",
+            "waters",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    csv_text = (work_dir / "cjobs_waters.csv").read_text()
+    assert csv_text == "1,water2.inp\n2,water10.inp\n"
+    script_text = (work_dir / "cjobs_waters.sh").read_text()
+    assert "#SBATCH --ntasks=4" in script_text
+    assert "#SBATCH --mem=64G" in script_text
