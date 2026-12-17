@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from cjobs.cli import app
 from cjobs.config import load_config
 from cjobs.probe import (
+    ComputeProbeError,
     ComputeProbeInfo,
     FilesystemInfo,
     LoginNodeInfo,
@@ -160,7 +161,7 @@ def test_cli_probe_default_logfile_and_save_profile(tmp_path: Path, monkeypatch)
 
     res_json = runner.invoke(app, ["probe", "--json"])
     assert res_json.exit_code == 0, res_json.output
-    data = json.loads(res_json.output)
+    data = json.loads(res_json.stdout)
     assert "login" in data
     assert "inferred_scratch_topology" in data
 
@@ -209,3 +210,14 @@ def test_cli_probe_runs_compute_by_default_when_scheduler_present(
     res_nc = runner.invoke(app, ["probe", "--no-compute", "--no-file"])
     assert res_nc.exit_code == 0, res_nc.output
     assert called == []
+
+    # Timeout/error in Phase 2 falls back gracefully to login-node report
+    def _failing_probe(**kwargs):
+        raise ComputeProbeError("timed out after 10s (cancelled from queue)")
+
+    monkeypatch.setattr("cjobs.cli.run_compute_probe", _failing_probe)
+    res_fb = runner.invoke(app, ["probe", "--timeout", "10", "--json"])
+    assert res_fb.exit_code == 0, res_fb.output
+    fb_data = json.loads(res_fb.stdout)
+    assert fb_data["compute"] is None
+    assert any("timed out" in n for n in fb_data["notes"])

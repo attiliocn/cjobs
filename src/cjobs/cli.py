@@ -191,6 +191,13 @@ def probe(
         str,
         typer.Option("--scratch-dir", help="Candidate scratch base directory to probe."),
     ] = "/scratch/$USER",
+    timeout: Annotated[
+        int,
+        typer.Option(
+            "--timeout",
+            help="Max seconds to wait for the compute-node probe job before cancelling and falling back.",
+        ),
+    ] = 60,
     save_profile: Annotated[
         str | None,
         typer.Option(
@@ -220,38 +227,43 @@ def probe(
     ] = None,
 ) -> None:
     """Map cluster structure automatically and write a diagnostic + config logfile."""
+    err_console.print("[dim]Probing login node...[/dim]")
     login_info = probe_login_node(scratch_candidates=[scratch_dir])
     compute_info = None
+    compute_warning: str | None = None
 
     if compute:
         if login_info.scheduler == "unknown":
-            if not as_json:
-                console.print(
-                    "[yellow]Note:[/yellow] No Slurm/PBS scheduler detected on this host; "
-                    "skipping compute-node probe (use --no-compute for login-only mode)."
-                )
+            err_console.print(
+                "[yellow]Note:[/yellow] No Slurm/PBS scheduler detected on this host; "
+                "skipping compute-node probe (use --no-compute for login-only mode)."
+            )
         else:
             scheduler = "pbs-pro" if login_info.scheduler == "pbs-pro" else "slurm"
-            if not as_json:
-                console.print(
-                    f"[cyan]Running compute-node probe[/cyan] (scheduler={scheduler}, scratch={scratch_dir})..."
-                )
+            err_console.print(
+                f"[cyan]Running compute-node probe[/cyan] "
+                f"(scheduler={scheduler}, scratch={scratch_dir}, timeout={timeout}s)..."
+            )
             try:
                 compute_info = run_compute_probe(
                     scheduler=scheduler,
                     work_dir=Path.cwd(),
                     scratch_base=scratch_dir,
                     partition=partition,
+                    timeout_seconds=timeout,
+                    on_status=lambda msg: err_console.print(f"[dim]{msg}[/dim]"),
                 )
             except ComputeProbeError as exc:
-                err_console.print(f"[red]ERROR:[/red] {exc}")
+                compute_warning = str(exc)
+                err_console.print(f"[yellow]WARNING:[/yellow] {exc}")
                 err_console.print(
-                    "[dim]Hint: pass --partition <name> if the cluster requires an explicit partition, "
-                    "or --no-compute to run login-node probing only.[/dim]"
+                    "[dim]Continuing with login-node probe results. "
+                    "Pass --partition <name> or --timeout <sec> if needed.[/dim]"
                 )
-                raise typer.Exit(code=1) from exc
 
     report = build_probe_report(login_info, compute_info, scratch_base=scratch_dir)
+    if compute_warning:
+        report.notes.append(f"Compute-node probe did not complete: {compute_warning}")
     profile_slug = save_profile or sanitize_profile_name(report.login.hostname)
 
     log_target: Path | None = None

@@ -5,7 +5,9 @@ from __future__ import annotations
 import shlex
 import shutil
 import subprocess
+import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from cjobs.config.models import ContainerRuntime, SchedulerType
@@ -166,6 +168,39 @@ def parse_compute_probe_output(
     )
 
 
+def _is_job_active(scheduler: SchedulerType, job_id: str) -> bool:
+    if scheduler == "slurm":
+        if not shutil.which("squeue"):
+            return True
+        proc = subprocess.run(
+            ["squeue", "-h", "-j", job_id, "-o", "%T"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    if not shutil.which("qstat"):
+        return True
+    proc = subprocess.run(
+        ["qstat", job_id],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def _cancel_job(scheduler: SchedulerType, job_id: str) -> None:
+    cancel_bin = "scancel" if scheduler == "slurm" else "qdel"
+    if shutil.which(cancel_bin):
+        try:
+            subprocess.run([cancel_bin, job_id], capture_output=True, timeout=5, check=False)
+        except OSError:
+            pass
+
+
 def run_compute_probe(
     *,
     scheduler: SchedulerType,
@@ -173,14 +208,19 @@ def run_compute_probe(
     scratch_base: str = "/scratch/$USER",
     partition: str | None = None,
     module_load: list[str] | None = None,
-    timeout_seconds: int = 180,
+    timeout_seconds: int = 60,
+    on_status: Callable[[str], None] | None = None,
 ) -> ComputeProbeInfo:
-    """Submit a tiny blocking probe job to a compute node and evaluate sentinel visibility."""
+    """Submit a tiny non-blocking probe job, stream live progress, and cancel on timeout/Ctrl+C."""
     submit_bin = "sbatch" if scheduler == "slurm" else "qsub"
     if not shutil.which(submit_bin):
         raise ComputeProbeError(
             f"Scheduler command '{submit_bin}' not found in PATH; cannot run compute-node probe."
         )
+
+    def _emit(msg: str) -> None:
+        if on_status is not None:
+            on_status(msg)
 
     probe_id = uuid.uuid4().hex[:8]
     sentinel_name = f".cjobs_probe_{probe_id}"
@@ -198,44 +238,67 @@ def run_compute_probe(
     script_path.write_text(script_text, encoding="utf-8")
     script_path.chmod(0o755)
 
+    job_id: str | None = None
     try:
         if scheduler == "slurm":
-            cmd = ["sbatch", "--wait"]
+            cmd = ["sbatch", "--parsable"]
             if partition:
                 cmd.extend(["--partition", partition])
             cmd.append(str(script_path))
         else:
-            cmd = ["qsub", "-W", "block=true"]
+            cmd = ["qsub"]
             if partition:
                 cmd.extend(["-q", partition])
             cmd.append(str(script_path))
 
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise ComputeProbeError(
-                f"Compute probe job timed out after {timeout_seconds}s waiting in queue."
-            ) from exc
-
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
         if proc.returncode != 0:
             err = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
             raise ComputeProbeError(f"Compute probe submission failed: {err}")
 
-        if not out_path.is_file():
-            raise ComputeProbeError(
-                f"Compute probe finished, but output file was not created: {out_path}"
-            )
+        raw_id = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+        job_id = raw_id.split(";", 1)[0].strip() if raw_id else None
+        _emit(
+            f"Submitted compute probe job {job_id or '(unknown id)'} via {submit_bin}; "
+            f"waiting up to {timeout_seconds}s (Ctrl+C to skip compute probe)..."
+        )
 
+        start = time.monotonic()
+        last_report = start
+        try:
+            while not out_path.is_file():
+                elapsed = int(time.monotonic() - start)
+                if elapsed >= timeout_seconds:
+                    if job_id:
+                        _cancel_job(scheduler, job_id)
+                    raise ComputeProbeError(
+                        f"Compute probe job {job_id or ''} timed out after {timeout_seconds}s "
+                        "(cancelled from queue)."
+                    )
+                if job_id and elapsed >= 3 and not _is_job_active(scheduler, job_id):
+                    # Give filesystem 1s to flush output file after job exits
+                    time.sleep(1.0)
+                    if not out_path.is_file():
+                        raise ComputeProbeError(
+                            f"Compute probe job {job_id} finished without writing output file."
+                        )
+                    break
+                if time.monotonic() - last_report >= 5.0:
+                    _emit(
+                        f"Waiting for compute probe job {job_id or ''}... ({elapsed}s / {timeout_seconds}s)"
+                    )
+                    last_report = time.monotonic()
+                time.sleep(1.0)
+        except KeyboardInterrupt as exc:
+            if job_id:
+                _emit(f"Interrupted; cancelling compute probe job {job_id}...")
+                _cancel_job(scheduler, job_id)
+            raise ComputeProbeError("Compute probe cancelled by user.") from exc
+
+        _emit(f"Compute probe job {job_id or ''} completed.")
         raw_output = out_path.read_text(encoding="utf-8", errors="replace")
         prelim = parse_compute_probe_output(raw_output)
 
-        # Check whether the sentinel written on the compute node is visible from the login node
         sentinel_visible: bool | None = None
         if prelim.scratch_writable and prelim.scratch_path:
             sentinel_path = Path(prelim.scratch_path) / sentinel_name
