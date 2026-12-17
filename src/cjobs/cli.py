@@ -36,6 +36,13 @@ from cjobs.probe import (
     sanitize_profile_name,
 )
 from cjobs.probe.report import build_probe_report
+from cjobs.samples import (
+    SampleError,
+    attribution_note,
+    list_samples,
+    resolve_sample,
+    write_sample,
+)
 from cjobs.schedulers import get_scheduler_backend
 from cjobs.software import (
     SoftwareError,
@@ -967,6 +974,53 @@ def _run_gen_or_submit(
             )
             raise typer.Exit(code=proc.returncode)
         console.print(f"[green]Submitted ({backend.submit_cmd}):[/green] {proc.stdout.strip()}")
+
+
+@app.command("sample")
+def sample_cmd(
+    name: Annotated[
+        str | None,
+        typer.Argument(help="Sample to write: water, ts, or melatonin (see --list)."),
+    ] = None,
+    directory: Annotated[
+        Path, typer.Option("--dir", "-d", help="Destination directory (defaults to CWD).")
+    ] = Path("."),
+    overwrite: Annotated[
+        bool, typer.Option("--force", "-f", help="Overwrite an existing file.")
+    ] = False,
+    every: Annotated[bool, typer.Option("--all", help="Write every sample.")] = False,
+    show_list: Annotated[
+        bool, typer.Option("--list", help="List available samples and exit.")
+    ] = False,
+) -> None:
+    """Write a ready-to-run sample XYZ into the current directory.
+
+    Skips hand-crafted input files when smoke-testing on the cluster:
+    `cj sample water && cj gen orca water27_h2o.xyz ...`.
+    """
+    if show_list or (name is None and not every):
+        table = Table(title="Bundled samples")
+        table.add_column("Name", style="cyan", no_wrap=True)
+        table.add_column("File", style="green", no_wrap=True)
+        table.add_column("Atoms", justify="right")
+        table.add_column("Description")
+        for sample in list_samples():
+            table.add_row(sample.key, sample.filename, str(sample.atoms), sample.summary)
+        console.print(table)
+        console.print(f"[dim]{attribution_note()}[/dim]")
+        if name is None and not every:
+            console.print("Usage: [bold]cj sample <name>[/bold]  (aliases: h2o, bhperi, mconf).")
+        return
+
+    selected = list_samples() if every else (resolve_sample(name or ""),)
+    for sample in selected:
+        try:
+            path = write_sample(sample, directory, overwrite=overwrite)
+        except SampleError as exc:
+            err_console.print(f"[red]ERROR:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+        console.print(f"[green]Wrote:[/green] {path} ({sample.atoms} atoms)")
+    console.print(f"[dim]{attribution_note()}[/dim]")
 
 
 @app.command("gen")

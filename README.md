@@ -1,4 +1,4 @@
-# cjobs (`v0.7.0`)
+# cjobs (`v0.8.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -91,7 +91,38 @@ cjobs software info orca611
 cjobs software modules orca
 ```
 
-### 3. Generate and Submit Jobs
+### 3. Ready-Made Sample Inputs
+
+Bundled geometries let you build and test a job script in seconds, without
+hand-crafting an input file:
+
+```bash
+cjobs sample --list                 # available samples, aliases, and licenses
+cjobs sample water                  # writes water27_h2o.xyz into CWD (3 atoms)
+cjobs sample ts --dir inputs        # BHPERI 13ts_1a transition state (9 atoms)
+cjobs sample melatonin --force      # MCONF_1 melatonin global minimum (33 atoms)
+```
+
+| Name | File | Atoms | Use |
+|---|---|---|---|
+| `water` (aliases `h2o`, `water27`) | `water27_h2o.xyz` | 3 | single point / generation smoke test |
+| `ts` (aliases `bhperi`, `transition-state`) | `bhperi_13ts_1a.xyz` | 9 | `optts` / IRC |
+| `melatonin` (aliases `mconf`, `conformer`) | `mconf_1_melatonin.xyz` | 33 | `opt` / single point on a medium molecule |
+
+`--all` writes the three files, `--dir/-d` picks the destination, `--force/-f`
+overwrites an existing file. Typical flow on a login node:
+
+```bash
+mkdir -p smoke && cd smoke
+cjobs sample ts
+cjobs gen orca bhperi_13ts_1a.xyz --artifact orca611 --mode single -c 4 -t 1
+```
+
+The geometries come from the **GMTKN55** subsets (BHPERI, MCONF, WATER27) and
+are redistributed under **CC-BY-4.0**; attribution, references, and the list of
+modifications are in [`src/cjobs/samples/data/ATTRIBUTION.md`](src/cjobs/samples/data/ATTRIBUTION.md).
+
+### 4. Generate and Submit Jobs
 
 Supported software recipes in `v0.1.0`: `orca`, `gaussian`, `xtb`, `crest`.  
 Supported schedulers: `slurm`, `pbs-pro`.  
@@ -125,6 +156,7 @@ src/cjobs/
   config/                # Pydantic models, TOML store, init wizard, doctor checks
   probe/                 # Automated login-node & compute-node cluster probing
   software/              # Login-node artifact manager/rclone sync + software recipes
+  samples/               # Bundled GMTKN55 geometries (water, TS, melatonin) for smoke tests
   parsers/               # ORCA resource parser (%pal, %maxcore) & natural sorting
   schedulers/            # Slurm and PBS Pro backends
   generator/             # JobSpec validation, builder, and Jinja2 templates
@@ -133,6 +165,7 @@ tests/
   test_probe.py          # Cluster probe parsing, compute script, and profile inference tests
   test_orca_parser.py    # ORCA input parsing & natural sort tests
   test_software.py       # Artifact registry & /scratch guard tests
+  test_samples.py        # Bundled sample XYZ integrity & `cj sample` CLI tests
   test_generator.py      # Jinja2 rendering, bash -n / shellcheck, CLI tests
   test_runtime_bash.py   # Local Bash runtime simulation (success, failure, SIGTERM trap, tar failure, massive)
 ```
