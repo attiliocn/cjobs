@@ -163,3 +163,49 @@ def test_cli_probe_default_logfile_and_save_profile(tmp_path: Path, monkeypatch)
     data = json.loads(res_json.output)
     assert "login" in data
     assert "inferred_scratch_topology" in data
+
+
+def test_cli_probe_runs_compute_by_default_when_scheduler_present(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    fake_login = LoginNodeInfo(
+        hostname="headnode",
+        scheduler="slurm",
+        partitions=[PartitionInfo(name="normal", is_default=True)],
+        tools={"sbatch": "/usr/bin/sbatch"},
+    )
+    fake_compute = ComputeProbeInfo(
+        hostname="node01",
+        cpus=32,
+        mem_total_mb=128000,
+        scratch_path="/scratch/user",
+        scratch_fs_type="xfs",
+        scratch_writable=True,
+        sentinel_visible_from_login=False,
+        container_runtime="singularity",
+        outbound_internet=True,
+    )
+    called: list[bool] = []
+
+    def _fake_run_compute_probe(**kwargs):
+        called.append(True)
+        return fake_compute
+
+    monkeypatch.setattr("cjobs.cli.probe_login_node", lambda **kw: fake_login)
+    monkeypatch.setattr("cjobs.cli.run_compute_probe", _fake_run_compute_probe)
+
+    res = runner.invoke(app, ["probe"])
+    assert res.exit_code == 0, res.output
+    assert called == [True]
+    log_text = (tmp_path / "cjobs_probe_headnode.md").read_text(encoding="utf-8")
+    assert "## Compute-Node Probe" in log_text
+    assert "node01" in log_text
+
+    # --no-compute skips Phase 2 even when a scheduler is present
+    called.clear()
+    res_nc = runner.invoke(app, ["probe", "--no-compute", "--no-file"])
+    assert res_nc.exit_code == 0, res_nc.output
+    assert called == []
