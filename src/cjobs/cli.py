@@ -48,6 +48,13 @@ from cjobs.software import (
     sidecar_path_for,
     sync_from_remote,
 )
+from cjobs.update import (
+    DEFAULT_REF,
+    UpdateError,
+    check_for_update,
+    install_spec,
+    perform_update,
+)
 
 app = typer.Typer(
     name="cjobs",
@@ -86,6 +93,44 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+def _run_update(*, check_only: bool, ref: str) -> int:
+    """Shared implementation for `cj update` and `cj --update`. Returns the exit code."""
+    err_console.print(f"[dim]Checking {ref} for updates (timeout 5s)...[/dim]")
+    try:
+        status = check_for_update(ref)
+    except UpdateError as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        return 1
+
+    if not status.update_available:
+        console.print(f"[green]cjobs is up to date[/green] (v{status.current}, ref {ref}).")
+        return 0
+
+    console.print(
+        f"[yellow]Update available:[/yellow] v{status.current} -> [bold]v{status.latest}[/bold] (ref {ref})"
+    )
+    if check_only:
+        console.print("Run [bold]cj update[/bold] (or [bold]cj --update[/bold]) to install it.")
+        return 0
+
+    console.print(f"[cyan]Updating via uv[/cyan]: {install_spec(ref)}")
+    try:
+        code = perform_update(ref)
+    except UpdateError as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        return 1
+    if code != 0:
+        err_console.print(f"[red]ERROR:[/red] uv exited with status {code}.")
+        return code
+    console.print("[green]Update completed.[/green] Run [bold]cj --version[/bold] to confirm.")
+    return 0
+
+
+def _update_callback(value: bool) -> None:
+    if value:
+        raise typer.Exit(code=_run_update(check_only=False, ref=DEFAULT_REF))
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
@@ -99,6 +144,15 @@ def main(
             help="Show cjobs version and exit.",
         ),
     ] = False,
+    update_flag: Annotated[
+        bool,
+        typer.Option(
+            "--update",
+            callback=_update_callback,
+            is_eager=True,
+            help="Check for a newer cjobs version and install it (same as 'update').",
+        ),
+    ] = False,
 ) -> None:
     """cjobs HPC suite."""
     if ctx.invoked_subcommand is None:
@@ -108,6 +162,23 @@ def main(
         )
         typer.echo(ctx.get_help())
         raise typer.Exit()
+
+
+@app.command()
+def update(
+    check: Annotated[
+        bool,
+        typer.Option("--check", help="Only check for a newer version; do not install."),
+    ] = False,
+    ref: Annotated[
+        str,
+        typer.Option("--ref", help="Git branch/tag of the repository to compare against."),
+    ] = DEFAULT_REF,
+) -> None:
+    """Check for a newer cjobs version and update it through uv."""
+    code = _run_update(check_only=check, ref=ref)
+    if code != 0:
+        raise typer.Exit(code=code)
 
 
 @app.command()
