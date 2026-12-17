@@ -14,7 +14,12 @@ from .models import (
     LoginNodeInfo,
     PartitionInfo,
 )
-from .report import infer_cluster_profile, render_markdown_report
+from .report import (
+    infer_cluster_profile,
+    render_markdown_report,
+    render_suggested_toml,
+    sanitize_profile_name,
+)
 
 __all__ = [
     "ClusterProbeReport",
@@ -29,5 +34,7 @@ __all__ = [
     "probe_login_node",
     "render_compute_probe_script",
     "render_markdown_report",
+    "render_suggested_toml",
     "run_compute_probe",
+    "sanitize_profile_name",
 ]

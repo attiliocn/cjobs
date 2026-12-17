@@ -115,21 +115,22 @@ def test_infer_profile_shared_vs_node_local() -> None:
     assert prof_shared.scratch.direct_access is True
 
     md = render_markdown_report(report_shared)
-    assert "# Cluster Probe Report (`login01`)" in md
+    assert "# cjobs Cluster Probe Log (`login01`)" in md
+    assert "```toml" in md
+    assert "[profiles.login01]" in md
     assert "lustre" in md
 
 
-def test_cli_probe_json_and_save_profile(tmp_path: Path, monkeypatch) -> None:
+def test_cli_probe_default_logfile_and_save_profile(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
     cfg_file = tmp_path / "config.toml"
-    out_md = tmp_path / "cluster.md"
 
+    # Default run without --output must automatically write cjobs_probe_<profile>.md
     res = runner.invoke(
         app,
         [
             "probe",
-            "--output",
-            str(out_md),
             "--save-profile",
             "localbox",
             "--config",
@@ -137,12 +138,25 @@ def test_cli_probe_json_and_save_profile(tmp_path: Path, monkeypatch) -> None:
         ],
     )
     assert res.exit_code == 0, res.output
-    assert out_md.is_file()
-    assert "# Cluster Probe Report" in out_md.read_text(encoding="utf-8")
+    auto_log = tmp_path / "cjobs_probe_localbox.md"
+    assert auto_log.is_file()
+    log_text = auto_log.read_text(encoding="utf-8")
+    assert "# cjobs Cluster Probe Log" in log_text
+    assert "## Suggested `~/.config/cjobs/config.toml`" in log_text
+    assert "[profiles.localbox]" in log_text
+    assert "## Login-Node Tools" in log_text
 
     cfg = load_config(cfg_file)
     assert cfg.active_profile == "localbox"
     assert "localbox" in cfg.profiles
+
+    # --no-file must not create a new file
+    no_file_dir = tmp_path / "clean"
+    no_file_dir.mkdir()
+    monkeypatch.chdir(no_file_dir)
+    res_nf = runner.invoke(app, ["probe", "--no-file"])
+    assert res_nf.exit_code == 0, res_nf.output
+    assert list(no_file_dir.iterdir()) == []
 
     res_json = runner.invoke(app, ["probe", "--json"])
     assert res_json.exit_code == 0, res_json.output

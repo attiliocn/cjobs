@@ -52,12 +52,15 @@ class FilesystemInfo(BaseModel):
 
 class LoginNodeInfo(BaseModel):
     hostname: str
+    user: str = ""
     os_release: str = ""
+    architecture: str = ""
     scheduler: Literal["slurm", "pbs-pro", "unknown"] = "unknown"
     scheduler_version: str = ""
     partitions: list[PartitionInfo] = Field(default_factory=list)
     filesystems: list[FilesystemInfo] = Field(default_factory=list)
     tools: dict[str, str | None] = Field(default_factory=dict)
+    rclone_remotes: list[str] = Field(default_factory=list)
     has_environment_modules: bool = False
 
 

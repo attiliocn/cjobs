@@ -192,13 +192,22 @@ def probe_login_node(*, scratch_candidates: list[str] | None = None) -> LoginNod
         os.environ.get("MODULESHOME") or os.environ.get("LMOD_CMD") or shutil.which("modulecmd")
     )
 
+    rclone_remotes: list[str] = []
+    if tools.get("rclone"):
+        rc, out, _ = _run_cmd(["rclone", "listremotes"])
+        if rc == 0:
+            rclone_remotes = [line.strip() for line in out.splitlines() if line.strip()]
+
     return LoginNodeInfo(
         hostname=socket.gethostname(),
+        user=os.environ.get("USER", ""),
         os_release=_detect_os_release(),
+        architecture=platform.machine(),
         scheduler=scheduler,  # type: ignore[arg-type]
         scheduler_version=scheduler_version,
         partitions=partitions,
         filesystems=filesystems,
         tools=tools,
+        rclone_remotes=rclone_remotes,
         has_environment_modules=has_modules,
     )

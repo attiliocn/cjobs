@@ -1,8 +1,13 @@
-"""Infer ClusterProfile and format human-readable Markdown probe reports."""
+"""Infer ClusterProfile and format human-readable Markdown + TOML probe reports."""
 
 from __future__ import annotations
 
+import re
+
+import tomli_w
+
 from cjobs.config.models import (
+    CjobsConfig,
     ClusterProfile,
     ContainerConfig,
     ContainerRuntime,
@@ -11,8 +16,24 @@ from cjobs.config.models import (
     ScratchTopology,
     SoftwareStoreConfig,
 )
+from cjobs.config.store import _strip_none
 
 from .models import SHARED_FS_TYPES, ClusterProbeReport, ComputeProbeInfo, LoginNodeInfo
+
+_SAFE_PROFILE_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def sanitize_profile_name(hostname: str) -> str:
+    """Turn a cluster hostname into a clean default profile slug."""
+    short = hostname.split(".", 1)[0].strip().lower()
+    cleaned = _SAFE_PROFILE_RE.sub("-", short).strip("-")
+    return cleaned or "default"
+
+
+def _fmt_gb(kb: int | None) -> str:
+    if kb is None:
+        return "-"
+    return f"{kb / (1024 * 1024):.1f} GB"
 
 
 def build_probe_report(
@@ -30,7 +51,6 @@ def build_probe_report(
             "No Slurm/PBS binaries found on this host; defaulting inferred scheduler to 'slurm'."
         )
 
-    # Container runtime inference: compute node takes precedence over login node
     if compute is not None:
         container_runtime: ContainerRuntime = compute.container_runtime
     elif login.tools.get("apptainer"):
@@ -43,7 +63,6 @@ def build_probe_report(
             "Neither apptainer nor singularity was found in PATH; set containers.module_load if provided via modules."
         )
 
-    # Scratch direct access & topology inference
     login_scratch = next(
         (
             fs
@@ -86,7 +105,8 @@ def build_probe_report(
     else:
         direct_access = False
         notes.append(
-            f"Scratch path '{scratch_base}' not visible on login node (direct_access=false); run 'cjobs probe --compute' to inspect compute-node scratch."
+            f"Scratch path '{scratch_base}' not visible on login node (direct_access=false); "
+            "run 'cjobs probe --compute' to inspect compute-node scratch."
         )
 
     return ClusterProbeReport(
@@ -126,25 +146,74 @@ def infer_cluster_profile(
     )
 
 
-def render_markdown_report(report: ClusterProbeReport) -> str:
-    """Render a ClusterProbeReport as a clean Markdown summary."""
+def render_suggested_toml(
+    report: ClusterProbeReport,
+    *,
+    profile_name: str | None = None,
+    default_partition: str | None = None,
+) -> str:
+    """Render a ready-to-use config.toml snippet for ~/.config/cjobs/config.toml."""
+    prof_name = profile_name or sanitize_profile_name(report.login.hostname)
+    profile = infer_cluster_profile(report, default_partition=default_partition)
+    cfg = CjobsConfig(active_profile=prof_name, profiles={prof_name: profile})
+    payload = _strip_none(cfg.model_dump(mode="python"))
+    return tomli_w.dumps(payload).strip()
+
+
+def render_markdown_report(
+    report: ClusterProbeReport,
+    *,
+    profile_name: str | None = None,
+    default_partition: str | None = None,
+) -> str:
+    """Render a ClusterProbeReport as a complete diagnostic logfile and config guide."""
+    prof_name = profile_name or sanitize_profile_name(report.login.hostname)
+    toml_snippet = render_suggested_toml(
+        report,
+        profile_name=prof_name,
+        default_partition=default_partition,
+    )
+
     lines: list[str] = [
-        f"# Cluster Probe Report (`{report.login.hostname}`)",
+        f"# cjobs Cluster Probe Log (`{report.login.hostname}`)",
         "",
         f"- **Probed at:** `{report.probed_at}`",
-        f"- **OS:** {report.login.os_release or 'unknown'}",
+        f"- **User:** `{report.login.user or 'unknown'}`",
+        f"- **OS / Arch:** {report.login.os_release or 'unknown'} (`{report.login.architecture or 'unknown'}`)",
         f"- **Scheduler:** `{report.login.scheduler}` ({report.login.scheduler_version or 'n/a'})",
         f"- **Environment Modules:** `{'yes' if report.login.has_environment_modules else 'no'}`",
         "",
-        "## Inferred `cjobs` Profile",
+        "## Suggested `~/.config/cjobs/config.toml`",
         "",
-        f"- `scheduler`: `{report.inferred_scheduler}`",
-        f"- `scratch.base_dir`: `{report.inferred_scratch_base}`",
-        f"- `scratch.topology`: `{report.inferred_scratch_topology}`",
-        f"- `scratch.direct_access`: `{str(report.inferred_direct_access).lower()}`",
-        f"- `containers.runtime`: `{report.inferred_container_runtime}`",
+        "Apply automatically with:",
+        "",
+        "```bash",
+        f"cjobs probe --save-profile {prof_name}",
+        "```",
+        "",
+        "Or copy/adjust this TOML snippet directly into `~/.config/cjobs/config.toml`:",
+        "",
+        "```toml",
+        toml_snippet,
+        "```",
         "",
     ]
+
+    if report.compute is None:
+        part_hint = ""
+        if report.login.partitions:
+            default_parts = [p.name for p in report.login.partitions if p.is_default]
+            chosen = default_parts[0] if default_parts else report.login.partitions[0].name
+            part_hint = f" --partition {chosen}"
+        lines.extend(
+            [
+                "> **Tip:** Run a compute-node probe to confirm scratch topology (`shared` vs `node-local`), "
+                "container runtime on compute nodes, and outbound internet access:",
+                ">",
+                f"> `cjobs probe --compute{part_hint} --save-profile {prof_name}`",
+                "",
+            ]
+        )
 
     if report.login.partitions:
         lines.extend(
@@ -167,16 +236,37 @@ def render_markdown_report(report: ClusterProbeReport) -> str:
             [
                 "## Login-Node Filesystems",
                 "",
-                "| Target | Exists | Writable | Type | Mount | Shared FS |",
-                "|---|---|---|---|---|---|",
+                "| Target | Exists | Writable | Type | Size | Avail | Mount | Shared FS |",
+                "|---|---|---|---|---|---|---|---|",
             ]
         )
         for fs in report.login.filesystems:
             shared = "n/a" if fs.is_shared_fs is None else ("yes" if fs.is_shared_fs else "no")
             lines.append(
                 f"| `{fs.target}` | {'yes' if fs.exists else 'no'} | {'yes' if fs.writable else 'no'} | "
-                f"`{fs.fs_type or '-'}` | `{fs.mount_point or '-'}` | {shared} |"
+                f"`{fs.fs_type or '-'}` | {_fmt_gb(fs.size_kb)} | {_fmt_gb(fs.avail_kb)} | "
+                f"`{fs.mount_point or '-'}` | {shared} |"
             )
+        lines.append("")
+
+    if report.login.tools:
+        lines.extend(
+            [
+                "## Login-Node Tools",
+                "",
+                "| Tool | Status | Path |",
+                "|---|---|---|",
+            ]
+        )
+        for tool_name, tool_path in sorted(report.login.tools.items()):
+            status = "found" if tool_path else "missing"
+            lines.append(f"| `{tool_name}` | {status} | `{tool_path or '-'}` |")
+        lines.append("")
+
+    if report.login.rclone_remotes:
+        lines.extend(["## Configured `rclone` Remotes", ""])
+        for remote in report.login.rclone_remotes:
+            lines.append(f"- `{remote}`")
         lines.append("")
 
     if report.compute is not None:
@@ -197,7 +287,7 @@ def render_markdown_report(report: ClusterProbeReport) -> str:
         )
 
     if report.notes:
-        lines.extend(["## Notes", ""])
+        lines.extend(["## Diagnostic Notes", ""])
         for note in report.notes:
             lines.append(f"- {note}")
         lines.append("")

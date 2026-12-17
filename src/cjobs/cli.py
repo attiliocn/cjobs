@@ -32,6 +32,7 @@ from cjobs.probe import (
     probe_login_node,
     render_markdown_report,
     run_compute_probe,
+    sanitize_profile_name,
 )
 from cjobs.probe.report import build_probe_report
 from cjobs.schedulers import get_scheduler_backend
@@ -183,8 +184,16 @@ def probe(
     ] = None,
     output: Annotated[
         Path | None,
-        typer.Option("--output", "-o", help="Write report to a file (.md or .json)."),
+        typer.Option(
+            "--output",
+            "-o",
+            help="Write probe logfile to this path (.md or .json). Defaults to ./cjobs_probe_<host>.md.",
+        ),
     ] = None,
+    no_file: Annotated[
+        bool,
+        typer.Option("--no-file", help="Do not write a probe logfile to disk."),
+    ] = False,
     as_json: Annotated[
         bool,
         typer.Option("--json", help="Print the full probe report as JSON to stdout."),
@@ -194,7 +203,7 @@ def probe(
         typer.Option("--config", help="Override path to config.toml (used with --save-profile)."),
     ] = None,
 ) -> None:
-    """Map cluster structure automatically (scheduler, partitions, filesystems, and optional compute node)."""
+    """Map cluster structure automatically and write a diagnostic + config logfile."""
     login_info = probe_login_node(scratch_candidates=[scratch_dir])
     compute_info = None
 
@@ -215,13 +224,28 @@ def probe(
             raise typer.Exit(code=1) from exc
 
     report = build_probe_report(login_info, compute_info, scratch_base=scratch_dir)
+    profile_slug = save_profile or sanitize_profile_name(report.login.hostname)
 
+    log_target: Path | None = None
     if output is not None:
-        if output.suffix.lower() == ".json":
-            output.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        log_target = output
+    elif not no_file and not as_json:
+        log_target = Path.cwd() / f"cjobs_probe_{profile_slug}.md"
+
+    if log_target is not None:
+        if log_target.suffix.lower() == ".json":
+            log_target.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
         else:
-            output.write_text(render_markdown_report(report), encoding="utf-8")
-        console.print(f"[green]Probe report written:[/green] {output}")
+            log_target.write_text(
+                render_markdown_report(
+                    report,
+                    profile_name=profile_slug,
+                    default_partition=partition,
+                ),
+                encoding="utf-8",
+            )
+        if not as_json:
+            console.print(f"[green]Probe logfile written:[/green] {log_target}")
 
     if save_profile:
         inferred = infer_cluster_profile(report, default_partition=partition)
