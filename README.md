@@ -107,14 +107,29 @@ tests/
   test_runtime_bash.py   # Local Bash runtime simulation (success, failure, SIGTERM trap, tar failure, massive)
 ```
 
-## Roadmap (Future — `v0.2.0+`)
+## Roadmap (Future — `v0.5.0+`)
 
-Tracked features deferred from MVP `0.1.0`:
+Tracked features and user-feedback items to implement next:
 
 - **F1. Local Slurm Mini-Cluster in Docker/Podman (Level-3 E2E tests):** `docker-compose` with 1 controller + 2 compute nodes reproducing `shared` vs `node-local` scratch topologies for real `sbatch`/`squeue`/`sacct`/multi-node testing.
 - **F2. Advanced Multi-Node Support:** distributed staging/cleanup (`sbcast`/`srun`) and hybrid MPI + container execution across multiple nodes (e.g., multi-node ORCA).
-- **F3. Queue Operations:** `cjobs status` (`squeue`/`sacct`/`qstat` summary), `cjobs cancel`, and `cjobs logs`.
+- **F3. Queue Operations & Visibility:** `cjobs status` (`squeue`/`sacct`/`qstat` summary and cluster resource visibility), `cjobs cancel`, and `cjobs logs`.
 - **F4. Native Queue Throttling:** evolve legacy `queue_slurm.sh`/`queue_pbs.sh` into controlled batch submission respecting cluster queue-slot limits.
-- **F5. Post-Processing & Collection:** `cjobs collect` for selective extraction, convergence/status summaries, and optional `rclone` output upload.
+- **F5. Post-Processing & Collection:** `cjobs collect` for selective extraction (keeping archives compressed by default on user storage), convergence/status summaries, and optional `rclone` output upload.
 - **F6. Interactive Access & Isolated Scratch Inspection:** `cjobs shell` / `cjobs inspect` via `srun` / `qsub -I` for clusters with `scratch.direct_access = false`.
 - **F7. Extensibility:** user-defined software recipes and custom Jinja2 templates under `~/.config/cjobs/`, additional schedulers (SGE/LSF), and configurable archive compression (`.tar.zst`).
+- **F8. Mixed-Config Multiple Jobfiles in One Directory:** explicitly verify and test running heterogeneous jobfiles from the same folder (e.g., one conformer in `--mode single` at 40 cores + remaining conformers in `--mode array` at 8 cores) without CSV or output collisions.
+- **F9. Array Slice Selection & Concurrency Limit:** CLI support for array index ranges/slices (e.g., `1-3`, `2-5` for quick test runs before launching the full batch) and native concurrency step limits (`%5`, `%10`).
+- **F10. Scheduler Directive Pass-Through & Opt-In `--time=max`:** allow passing arbitrary `#SBATCH`/`#PBS` directives via CLI (evaluating validation policy) and evaluate an explicit opt-in `--time=max` flag (never as default).
+- **F11. Dedicated IRC Workflow (ORCA & Gaussian):** dedicated subcommand (e.g., `cjobs orca irc` + Gaussian equivalent) accepting TS geometry + optional Hessian file, supporting `Direction both` or split `forward`/`backward` jobs, `InitHess read` / `Hess_Filename`, and automatic Hessian staging (`${job%_*}.hess`).
+- **F12. Cross-Runtime Timeout / Failure File-Return Audit:** extend automated `SIGTERM`/walltime file-return tests beyond ORCA to Gaussian, xTB, and CREST, and verify against real clusters.
+
+### Under Evaluation (Not Committed Yet)
+
+- **Completion Notifications (Telegram / WhatsApp):** automated calculation summary on completion (optimization status/plot, imaginary frequencies, Gibbs correction, single-point energy, CREST conformer count; ORCA/Gaussian/CREST/xTB).
+- **Active Monitoring & Auto-Resubmission After Timeout:** evaluate feasibility vs. structural risk and user control.
+- **Multi-Queue Allocation ("Rush Mode"):** coordinated multi-jobfile generation across idle nodes in different partitions.
+
+### Release Notes / Credits
+
+- Include an explicit thank-you in release notes to **Ariel Araújo**, **Rafaela Binda**, and **Mateus Costa** for their feedback and requirements.
