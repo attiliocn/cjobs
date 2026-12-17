@@ -1,4 +1,4 @@
-# cjobs (`v0.1.0`)
+# cjobs (`v0.2.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -38,9 +38,10 @@ uv run ruff check src tests
 ### 1. Automated Cluster Mapping, Guided Setup & Validation
 
 ```bash
-# Map cluster structure automatically (Phase 1: login node; --compute adds Phase 2 compute-node probe)
+# Map cluster structure automatically and write ./cjobs_probe_<host>.md
+# (includes a ready-to-use config.toml snippet, tools, filesystems, and partitions)
 cjobs probe
-cjobs probe --compute --partition normal --output cluster-report.md --save-profile cloudufscar
+cjobs probe --compute --partition normal --save-profile cloudufscar
 
 # Or run the interactive wizard and validate environment
 cjobs init
