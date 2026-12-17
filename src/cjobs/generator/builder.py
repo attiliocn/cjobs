@@ -122,6 +122,7 @@ def generate_jobs(spec: JobSpec, *, write_files: bool = True) -> GeneratedBatch:
     launch_command = recipe.build_launch_command(
         kind=spec.artifact.kind,
         container_runtime=spec.profile.containers.runtime,
+        invoke_mode=spec.artifact.invoke_mode,
         extra_flags=spec.extra_flags,
         standalone=spec.standalone,
     )

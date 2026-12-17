@@ -11,12 +11,15 @@ from pathlib import Path
 from cjobs.config.models import (
     CjobsConfig,
     ClusterProfile,
+    InvokeMode,
     SoftwareEntry,
     SoftwareKind,
     SoftwareSource,
     SoftwareSourceKind,
 )
 from cjobs.config.store import save_config
+
+from .metadata import ContainerMetadata, load_metadata
 
 
 class SoftwareError(RuntimeError):
@@ -30,6 +33,15 @@ class ArtifactListing:
     path: Path
     kind: SoftwareKind
     readonly: bool = False
+    metadata: ContainerMetadata | None = None
+    metadata_error: str | None = None
+    invoke_mode: InvokeMode = "run"
+
+    @property
+    def display_id(self) -> str:
+        if self.metadata is not None:
+            return self.metadata.id
+        return self.path.name
 
 
 @dataclass(frozen=True)
@@ -39,6 +51,9 @@ class ResolvedArtifact:
     kind: SoftwareKind
     path: Path
     source_name: str | None = None
+    invoke_mode: InvokeMode = "run"
+    metadata: ContainerMetadata | None = None
+    metadata_error: str | None = None
 
 
 def get_software_dirs(profile: ClusterProfile) -> list[tuple[SoftwareSource, Path]]:
@@ -60,6 +75,8 @@ def list_source_artifacts(profile: ClusterProfile) -> list[ArtifactListing]:
             if not item.is_file():
                 continue
             if item.suffix == ".sif":
+                meta, meta_err = load_metadata(item)
+                mode: InvokeMode = meta.invoke_mode if meta is not None else "run"
                 listings.append(
                     ArtifactListing(
                         source_name=src.name,
@@ -67,9 +84,13 @@ def list_source_artifacts(profile: ClusterProfile) -> list[ArtifactListing]:
                         path=item,
                         kind="container",
                         readonly=src.readonly,
+                        metadata=meta,
+                        metadata_error=meta_err,
+                        invoke_mode=mode,
                     )
                 )
             elif os.access(item, os.X_OK):
+                meta, meta_err = load_metadata(item)
                 listings.append(
                     ArtifactListing(
                         source_name=src.name,
@@ -77,6 +98,9 @@ def list_source_artifacts(profile: ClusterProfile) -> list[ArtifactListing]:
                         path=item,
                         kind="binary",
                         readonly=src.readonly,
+                        metadata=meta,
+                        metadata_error=meta_err,
+                        invoke_mode="exec",
                     )
                 )
     return listings
@@ -99,6 +123,31 @@ def _find_in_sources(profile: ClusterProfile, rel_path: Path) -> tuple[Path, str
     return rel_path, None
 
 
+def _find_by_metadata_id(profile: ClusterProfile, target_id: str) -> ArtifactListing | None:
+    """Resolve a short metadata `id` across sources in priority order; newest build_date wins within a source."""
+    sources = profile.software_store.resolved_sources()
+    source_rank = {src.name: idx for idx, src in enumerate(sources)}
+
+    matches = [
+        item
+        for item in list_source_artifacts(profile)
+        if item.metadata is not None and item.metadata.id == target_id
+    ]
+    if not matches:
+        return None
+
+    # Lowest source_rank wins first; within the same source, newest build_date (then filename) wins
+    matches.sort(
+        key=lambda item: (
+            -source_rank.get(item.source_name, 999),
+            item.metadata.build_date if item.metadata else "",
+            item.path.name,
+        ),
+        reverse=True,
+    )
+    return matches[0]
+
+
 def resolve_artifact(
     config: CjobsConfig,
     profile: ClusterProfile,
@@ -107,8 +156,11 @@ def resolve_artifact(
     expected_software: str | None = None,
     require_exists: bool = True,
 ) -> ResolvedArtifact:
-    """Resolve an alias, filename across configured sources, or explicit persistent path."""
+    """Resolve an alias, metadata ID, filename across configured sources, or explicit persistent path."""
     source_name: str | None = None
+    explicit_invoke_mode: InvokeMode | None = None
+    meta: ContainerMetadata | None = None
+    meta_err: str | None = None
 
     if target in config.software:
         entry = config.software[target]
@@ -125,13 +177,29 @@ def resolve_artifact(
         kind = entry.kind
         software_name = entry.software
         alias: str | None = target
+        explicit_invoke_mode = entry.invoke_mode
+        if resolved.is_file():
+            meta, meta_err = load_metadata(resolved)
     else:
         raw_path = Path(target).expanduser()
         if raw_path.is_absolute() or raw_path.parent != Path("."):
             resolved = raw_path.resolve()
+            kind = "container" if resolved.suffix == ".sif" else "binary"
+            if resolved.is_file():
+                meta, meta_err = load_metadata(resolved)
         else:
-            resolved, source_name = _find_in_sources(profile, raw_path)
-        kind = "container" if resolved.suffix == ".sif" else "binary"
+            id_match = _find_by_metadata_id(profile, target)
+            if id_match is not None:
+                resolved = id_match.path
+                source_name = id_match.source_name
+                kind = id_match.kind
+                meta = id_match.metadata
+                meta_err = id_match.metadata_error
+            else:
+                resolved, source_name = _find_in_sources(profile, raw_path)
+                kind = "container" if resolved.suffix == ".sif" else "binary"
+                if resolved.is_file():
+                    meta, meta_err = load_metadata(resolved)
         software_name = expected_software or "orca"
         alias = None
 
@@ -149,12 +217,24 @@ def resolve_artifact(
             "Verify the path or run 'cjobs software sync' / 'cjobs software list'."
         )
 
+    if explicit_invoke_mode is not None:
+        invoke_mode = explicit_invoke_mode
+    elif kind == "binary":
+        invoke_mode = "exec"
+    elif meta is not None:
+        invoke_mode = meta.invoke_mode
+    else:
+        invoke_mode = "run"
+
     return ResolvedArtifact(
         alias=alias,
         software=software_name,
         kind=kind,
         path=resolved,
         source_name=source_name,
+        invoke_mode=invoke_mode,
+        metadata=meta,
+        metadata_error=meta_err,
     )
 
 

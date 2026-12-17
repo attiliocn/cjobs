@@ -21,6 +21,7 @@ class SoftwareRecipe:
         *,
         kind: str,
         container_runtime: str,
+        invoke_mode: str = "run",
         extra_flags: str = "",
         standalone: bool = False,
     ) -> str:
@@ -29,6 +30,14 @@ class SoftwareRecipe:
 
         if self.name == "orca":
             if kind == "container":
+                if invoke_mode == "exec":
+                    return (
+                        f"{container_runtime} exec \\\n"
+                        '    --bind="$PWD":"$PWD" \\\n'
+                        '    --pwd "$PWD" \\\n'
+                        '    "$stagedArtifact" \\\n'
+                        '    orca "$job" 1> "$basename.out" 2> stderr.log &'
+                    )
                 return (
                     f"{container_runtime} run \\\n"
                     '    --bind="$PWD":"$PWD" \\\n'
@@ -40,6 +49,14 @@ class SoftwareRecipe:
 
         if self.name == "gaussian":
             if kind == "container":
+                if invoke_mode == "exec":
+                    return (
+                        f"{container_runtime} exec \\\n"
+                        '    --bind="$PWD":"$PWD" \\\n'
+                        '    --pwd "$PWD" \\\n'
+                        '    "$stagedArtifact" \\\n'
+                        '    g16 "$job" 2> stderr.log &'
+                    )
                 return (
                     f"{container_runtime} run \\\n"
                     '    --bind="$PWD":"$PWD" \\\n'
@@ -52,6 +69,14 @@ class SoftwareRecipe:
         if self.name == "xtb":
             flag_part = f" {flags}" if flags else ""
             if kind == "container":
+                if invoke_mode == "exec":
+                    return (
+                        f"{container_runtime} exec \\\n"
+                        '    --bind="$PWD":"$PWD" \\\n'
+                        '    --pwd "$PWD" \\\n'
+                        '    "$stagedArtifact" \\\n'
+                        f'    xtb "$job"{flag_part} > xtb.output 2> stderr.log &'
+                    )
                 return (
                     f"{container_runtime} run \\\n"
                     '    --bind="$PWD":"$PWD" \\\n'
@@ -73,6 +98,14 @@ class SoftwareRecipe:
                 crest_args = f'"$job"{flag_part}'
 
             if kind == "container":
+                if invoke_mode == "exec":
+                    return (
+                        f"{container_runtime} exec \\\n"
+                        '    --bind="$PWD":"$PWD" \\\n'
+                        '    --pwd "$PWD" \\\n'
+                        '    "$stagedArtifact" \\\n'
+                        f"    crest {crest_args} > crest.output 2> stderr.log &"
+                    )
                 return (
                     f"{container_runtime} run \\\n"
                     '    --bind="$PWD":"$PWD" \\\n'

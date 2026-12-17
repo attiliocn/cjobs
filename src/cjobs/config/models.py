@@ -11,6 +11,7 @@ ScratchTopology = Literal["shared", "node-local"]
 ContainerRuntime = Literal["apptainer", "singularity", "none"]
 SoftwareKind = Literal["container", "binary"]
 SoftwareSourceKind = Literal["local", "rclone"]
+InvokeMode = Literal["run", "exec"]
 
 
 class ScratchConfig(BaseModel):
@@ -182,6 +183,10 @@ class SoftwareEntry(BaseModel):
     path: str = Field(
         description="Filename inside software_store.local_dir or absolute path in persistent storage.",
     )
+    invoke_mode: InvokeMode | None = Field(
+        default=None,
+        description="Optional container invocation mode override ('exec' or 'run'). Defaults to sidecar metadata or 'run'.",
+    )
     description: str = Field(default="")
 
     @field_validator("path")
@@ -214,6 +219,10 @@ class ClusterProfile(BaseModel):
     multinode_supported: bool = Field(
         default=False,
         description="Allow multi-node allocations (--nodes > 1) on this cluster profile.",
+    )
+    default_artifacts: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional default artifact ID/alias per software (e.g. {orca = 'orca611'}).",
     )
 
     @model_validator(mode="after")

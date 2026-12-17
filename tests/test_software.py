@@ -205,3 +205,96 @@ def test_cli_software_modules(monkeypatch) -> None:
     assert res.exit_code == 0, res.output
     assert "orca/6.1.1" in res.output
     assert "singularity/3.11" in res.output
+
+
+def test_sidecar_metadata_id_resolution_tiebreaking_and_exec_mode(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home_dir = tmp_path / "home_sw"
+    group_dir = tmp_path / "group_sw"
+    home_dir.mkdir()
+    group_dir.mkdir()
+
+    # Two builds of the same id in group_dir: newer build_date must win
+    old_sif = group_dir / "orca-6.1.1_2026-01-01.sif"
+    old_sif.write_text("old sif")
+    (group_dir / "orca-6.1.1_2026-01-01.meta.toml").write_text(
+        "schema_version = 1\n"
+        'id = "orca611"\n'
+        'invoke_mode = "run"\n'
+        'build_date = "2026-01-01"\n'
+        '[[tools]]\nname = "orca"\nversion = "6.1.1"\n',
+        encoding="utf-8",
+    )
+
+    new_sif = group_dir / "orca-6.1.1_xtb-6.7.1_2026-12-17.sif"
+    new_sif.write_text("new sif")
+    (group_dir / "orca-6.1.1_xtb-6.7.1_2026-12-17.meta.toml").write_text(
+        "schema_version = 1\n"
+        'id = "orca611"\n'
+        'invoke_mode = "exec"\n'
+        'build_date = "2026-12-17"\n'
+        'base_image = "ubuntu:22.04"\n'
+        'mpi = "openmpi 4.1.8"\n'
+        'notes = "xTB 6.7.1 linked as otool_xtb"\n'
+        '[[tools]]\nname = "orca"\nversion = "6.1.1"\n'
+        '[[tools]]\nname = "xtb"\nversion = "6.7.1"\nnotes = "otool_xtb"\n',
+        encoding="utf-8",
+    )
+
+    # Legacy container without .meta.toml defaults to invoke_mode="run"
+    legacy_sif = home_dir / "g16-legacy.sif"
+    legacy_sif.write_text("legacy")
+
+    profile = ClusterProfile(
+        software_store=SoftwareStoreConfig(
+            local_dir=str(home_dir),
+            sources=[
+                SoftwareSource(name="home", kind="local", path=str(home_dir)),
+                SoftwareSource(name="group", kind="local", path=str(group_dir), readonly=True),
+            ],
+        ),
+        default_artifacts={"orca": "orca611"},
+    )
+    cfg = CjobsConfig(profiles={"default": profile})
+    cfg_file = tmp_path / "config.toml"
+    save_config(cfg, cfg_file)
+
+    # Resolving by short metadata id picks the newest build_date automatically
+    resolved = resolve_artifact(cfg, profile, "orca611", expected_software="orca")
+    assert resolved.path == new_sif
+    assert resolved.invoke_mode == "exec"
+    assert resolved.metadata is not None
+    assert resolved.metadata.summary_tools() == "orca 6.1.1, xtb 6.7.1"
+
+    # Legacy container without sidecar defaults to run
+    resolved_legacy = resolve_artifact(cfg, profile, "g16-legacy.sif", expected_software="gaussian")
+    assert resolved_legacy.invoke_mode == "run"
+
+    # CLI list & info display metadata
+    res_list = runner.invoke(app, ["software", "list", "--config", str(cfg_file)])
+    assert res_list.exit_code == 0, res_list.output
+    assert "orca611" in res_list.output
+    assert "orca 6.1.1" in res_list.output
+    assert "xtb 6.7.1" in res_list.output
+
+    res_info = runner.invoke(app, ["software", "info", "orca611", "--config", str(cfg_file)])
+    assert res_info.exit_code == 0, res_info.output
+    assert "openmpi 4.1.8" in res_info.output
+    assert "otool_xtb" in res_info.output
+
+    # Generating ORCA job without -a uses default_artifacts and renders `exec` mode
+    calc_dir = tmp_path / "calc"
+    calc_dir.mkdir()
+    (calc_dir / "water.inp").write_text("! pal4\n%maxcore 4000\n")
+    monkeypatch.chdir(calc_dir)
+
+    res_gen = runner.invoke(
+        app,
+        ["gen", "orca", "--mode", "single", "--config", str(cfg_file)],
+    )
+    assert res_gen.exit_code == 0, res_gen.output
+    script = (calc_dir / "cjobs_water.sh").read_text(encoding="utf-8")
+    assert "apptainer exec \\" in script
+    assert '--pwd "$PWD"' in script
+    assert 'orca "$job"' in script

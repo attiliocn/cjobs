@@ -9,6 +9,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.panel import Panel
 from rich.table import Table
 
 from cjobs import __version__
@@ -44,6 +45,7 @@ from cjobs.software import (
     list_source_artifacts,
     register_software,
     resolve_artifact,
+    sidecar_path_for,
     sync_from_remote,
 )
 
@@ -428,6 +430,12 @@ def config_use(
 @software_app.command("list")
 def software_list(
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    software: Annotated[
+        str | None,
+        typer.Option(
+            "--software", help="Filter artifacts containing this tool in metadata (e.g. orca)."
+        ),
+    ] = None,
     modules: Annotated[
         bool,
         typer.Option(
@@ -440,7 +448,7 @@ def software_list(
     ] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """List registered aliases, artifacts across all configured sources, and optional cluster modules."""
+    """List registered aliases, artifacts with metadata across all sources, and optional cluster modules."""
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
@@ -453,23 +461,56 @@ def software_list(
         reg_table.add_column("Alias", style="bold")
         reg_table.add_column("Software")
         reg_table.add_column("Kind")
+        reg_table.add_column("Mode")
         reg_table.add_column("Path")
         reg_table.add_column("Description")
         for alias, entry in sorted(cfg.software.items()):
-            reg_table.add_row(alias, entry.software, entry.kind, entry.path, entry.description)
+            reg_table.add_row(
+                alias,
+                entry.software,
+                entry.kind,
+                entry.invoke_mode or "auto",
+                entry.path,
+                entry.description,
+            )
         console.print(reg_table)
     else:
         console.print("[dim]No software aliases registered yet. Use 'cjobs software add'.[/dim]")
 
     listings = list_source_artifacts(prof)
+    if software:
+        listings = [
+            item
+            for item in listings
+            if item.metadata is not None and item.metadata.has_tool(software)
+        ]
+
     local_table = Table(title="Artifacts Across Configured Sources")
-    local_table.add_column("Source", style="cyan")
-    local_table.add_column("Filename", style="bold")
-    local_table.add_column("Kind")
-    local_table.add_column("Path")
+    local_table.add_column("ID", style="bold cyan")
+    local_table.add_column("Source")
+    local_table.add_column("Contents")
+    local_table.add_column("Mode")
+    local_table.add_column("File", style="dim")
+    local_table.add_column("Notes")
     for item in listings:
         src_label = f"{item.source_name} (ro)" if item.readonly else item.source_name
-        local_table.add_row(src_label, item.path.name, item.kind, str(item.path))
+        if item.metadata is not None:
+            contents = item.metadata.summary_tools()
+            notes = item.metadata.notes or "-"
+        elif item.metadata_error:
+            contents = "[red]invalid metadata[/red]"
+            notes = item.metadata_error
+        else:
+            contents = "[dim]no metadata[/dim]"
+            notes = "-"
+        local_table.add_row(
+            item.display_id,
+            src_label,
+            contents,
+            item.invoke_mode,
+            item.path.name,
+            notes,
+        )
     console.print(local_table)
 
     if modules or module_filter:
@@ -486,6 +527,59 @@ def software_list(
             for mod in mods:
                 mod_table.add_row(mod)
             console.print(mod_table)
+
+
+@software_app.command("info")
+def software_info(
+    target: Annotated[
+        str,
+        typer.Argument(help="Metadata ID (e.g. orca611), alias, filename, or path."),
+    ],
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Show full metadata and invocation details for a container or binary."""
+    try:
+        cfg = load_config(config_path)
+        _, prof = cfg.get_profile(profile)
+        resolved = resolve_artifact(cfg, prof, target, require_exists=True)
+    except (ConfigError, KeyError, SoftwareError) as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    meta = resolved.metadata
+    sidecar = sidecar_path_for(resolved.path)
+    lines = [
+        f"[bold]Path:[/bold] {resolved.path}",
+        f"[bold]Source:[/bold] {resolved.source_name or 'explicit path'}",
+        f"[bold]Kind:[/bold] {resolved.kind}   [bold]Invoke mode:[/bold] [cyan]{resolved.invoke_mode}[/cyan]",
+        f"[bold]Metadata file:[/bold] {sidecar if sidecar.is_file() else 'not found'}",
+    ]
+    if meta is not None:
+        lines.extend(
+            [
+                f"[bold]ID:[/bold] [cyan]{meta.id}[/cyan]   [bold]Build date:[/bold] {meta.build_date or '-'}",
+                f"[bold]Base image:[/bold] {meta.base_image or '-'}   [bold]MPI:[/bold] {meta.mpi or '-'}",
+            ]
+        )
+        if meta.sha256:
+            lines.append(f"[bold]SHA256:[/bold] {meta.sha256}")
+        if meta.notes:
+            lines.append(f"[bold]Notes:[/bold] {meta.notes}")
+    elif resolved.metadata_error:
+        lines.append(f"[red]Metadata error:[/red] {resolved.metadata_error}")
+
+    title = meta.id if meta is not None else resolved.path.name
+    console.print(Panel("\n".join(lines), title=f"Artifact Info — {title}", border_style="cyan"))
+
+    if meta is not None and meta.tools:
+        ttable = Table(title="Bundled Tools")
+        ttable.add_column("Tool", style="bold")
+        ttable.add_column("Version")
+        ttable.add_column("Notes")
+        for tool in meta.tools:
+            ttable.add_row(tool.name, tool.version or "-", tool.notes or "-")
+        console.print(ttable)
 
 
 @software_app.command("modules")
@@ -662,7 +756,7 @@ def _run_gen_or_submit(
     do_submit: bool,
     software: str,
     inputs: list[Path] | None,
-    artifact: str,
+    artifact: str | None,
     mode: JobMode,
     name: str | None,
     cores: int | None,
@@ -685,10 +779,16 @@ def _run_gen_or_submit(
         cfg = load_config(config_path)
         active_name, prof = cfg.get_profile(profile)
         recipe = get_recipe(software)
+        chosen_artifact = artifact or prof.default_artifacts.get(recipe.name)
+        if not chosen_artifact:
+            raise GenerationError(
+                f"No artifact specified for '{recipe.name}'. Pass --artifact/-a <id> "
+                f"or set profiles.{active_name}.default_artifacts.{recipe.name} in config.toml."
+            )
         resolved_artifact = resolve_artifact(
             cfg,
             prof,
-            artifact,
+            chosen_artifact,
             expected_software=recipe.name,
             require_exists=True,
         )
@@ -808,11 +908,13 @@ def gen_cmd(
         typer.Argument(help="Input files (auto-discovers matching files in CWD if omitted)."),
     ] = None,
     artifact: Annotated[
-        str,
+        str | None,
         typer.Option(
-            "--artifact", "-a", help="Registered software alias, filename in software_dir, or path."
+            "--artifact",
+            "-a",
+            help="Metadata ID (e.g. orca611), alias, filename, or path (uses profile default_artifacts if omitted).",
         ),
-    ] = ...,
+    ] = None,
     mode: Annotated[
         JobMode, typer.Option("--mode", help="Job mode: single, array, or massive.")
     ] = "array",
@@ -899,11 +1001,13 @@ def submit_cmd(
         typer.Argument(help="Input files (auto-discovers matching files in CWD if omitted)."),
     ] = None,
     artifact: Annotated[
-        str,
+        str | None,
         typer.Option(
-            "--artifact", "-a", help="Registered software alias, filename in software_dir, or path."
+            "--artifact",
+            "-a",
+            help="Metadata ID (e.g. orca611), alias, filename, or path (uses profile default_artifacts if omitted).",
         ),
-    ] = ...,
+    ] = None,
     mode: Annotated[
         JobMode, typer.Option("--mode", help="Job mode: single, array, or massive.")
     ] = "array",
