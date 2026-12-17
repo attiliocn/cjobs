@@ -35,9 +35,14 @@ uv run ruff check src tests
 
 ## Quick Start
 
-### 1. Guided Setup & Validation
+### 1. Automated Cluster Mapping, Guided Setup & Validation
 
 ```bash
+# Map cluster structure automatically (Phase 1: login node; --compute adds Phase 2 compute-node probe)
+cjobs probe
+cjobs probe --compute --partition normal --output cluster-report.md --save-profile cloudufscar
+
+# Or run the interactive wizard and validate environment
 cjobs init
 cjobs doctor
 cjobs config show
@@ -84,14 +89,16 @@ pyproject.toml
 README.md
 AGENTS.md
 src/cjobs/
-  cli.py                 # Typer CLI (init, doctor, config, software, gen, submit)
+  cli.py                 # Typer CLI (init, doctor, probe, config, software, gen, submit)
   config/                # Pydantic models, TOML store, init wizard, doctor checks
+  probe/                 # Automated login-node & compute-node cluster probing
   software/              # Login-node artifact manager/rclone sync + software recipes
   parsers/               # ORCA resource parser (%pal, %maxcore) & natural sorting
   schedulers/            # Slurm and PBS Pro backends
   generator/             # JobSpec validation, builder, and Jinja2 templates
 tests/
   test_config.py         # Schema & doctor tests
+  test_probe.py          # Cluster probe parsing, compute script, and profile inference tests
   test_orca_parser.py    # ORCA input parsing & natural sort tests
   test_software.py       # Artifact registry & /scratch guard tests
   test_generator.py      # Jinja2 rendering, bash -n / shellcheck, CLI tests
