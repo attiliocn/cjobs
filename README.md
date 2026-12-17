@@ -1,0 +1,111 @@
+# cjobs (`v0.1.0`)
+
+HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
+
+## Core Design Principles
+
+1. **Software & containers never live in `/scratch`:** containers (`.sif`) and binaries live in persistent `$HOME` storage (optionally synced from cloud remotes via `rclone` on the **login node**).
+2. **Uniform, offline-safe compute runtime:** every job stages the software artifact and input into a per-job `$exeDir` in scratch, executes the calculation, archives outputs safely, and deletes `$exeDir` completely (including the staged container/binary).
+3. **Fail-safe signal handling and archiving:**
+   - Idempotent `clean_job` trap (`EXIT`, `HUP`, `INT`, `TERM`) with graceful child shutdown (`SIGTERM` → 30 s grace → `SIGKILL`).
+   - Archives outputs to `<input>_<jobid>.tar.gz` (success) or `<input>_<jobid>_failed.tar.gz` (failure), stripping large software-specific temporary files (`*.tmp`, `*.bas*`, `*.PAUX.tmp`, `*.densities`, etc.) before compressing failed runs.
+   - Verifies GNU `tar` status (`<= 1`); on fatal archive error (`>= 2`), deletes the partial archive and **preserves scratch** for recovery.
+   - Validates both process exit code and normal-termination marker (e.g., `ORCA TERMINATED NORMALLY`) before propagating exit status to the scheduler.
+4. **Declarative, validated cluster profiles:** `~/.config/cjobs/config.toml` validated via Pydantic v2, capturing scheduler, scratch topology (`shared` vs `node-local`), scratch direct-access model, container runtime (`apptainer` / `singularity` / `none`), and multi-node policy.
+
+## Installation
+
+No repository clone is required on HPC login nodes:
+
+```bash
+# From GitHub (refactor branch)
+uv tool install git+https://github.com/attiliocn/cjobs.git@refactor
+
+# Or once published to PyPI
+uv tool install cjobs
+```
+
+For local development:
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check src tests
+```
+
+## Quick Start
+
+### 1. Guided Setup & Validation
+
+```bash
+cjobs init
+cjobs doctor
+cjobs config show
+```
+
+### 2. Manage Software / Containers (Login Node)
+
+```bash
+# Optional: sync from configured rclone remote into persistent $HOME directory
+cjobs software sync
+
+# Register aliases for containers or binaries in $HOME
+cjobs software add orca611 orca orca-611.sif --description "ORCA 6.1.1 container"
+cjobs software list
+```
+
+### 3. Generate and Submit Jobs
+
+Supported software recipes in `v0.1.0`: `orca`, `gaussian`, `xtb`, `crest`.  
+Supported schedulers: `slurm`, `pbs-pro`.  
+Supported modes: `single`, `array`, `massive`.
+
+```bash
+# ORCA array job: auto-discovers *.inp in natural order, reads %pal/%maxcore,
+# and sizes --mem with 100% surplus (2x nprocs * %maxcore)
+cjobs gen orca --artifact orca611 --mode array --name dlpno_batch
+
+# Generate and submit directly (respecting --partition / profile defaults)
+cjobs submit orca --artifact orca611 --mode array --name dlpno_batch --partition normal
+
+# Validate without writing files or submitting
+cjobs submit orca --artifact orca611 --dry-run
+
+# Gaussian, xTB, CREST examples
+cjobs gen gaussian mol.gjf --artifact g16 -c 8 -m 32 -t 48 --mode single
+cjobs gen xtb mol.xyz --artifact xtb65 -c 4 -m 8 -t 4 -f "--gfn 2 --opt" --use-input
+cjobs gen crest mol.xyz --artifact crest212 -c 8 -m 16 -t 24 -f "--gfn2 --ewin 6" --use-reference
+```
+
+## Repository Layout
+
+```text
+pyproject.toml
+README.md
+AGENTS.md
+src/cjobs/
+  cli.py                 # Typer CLI (init, doctor, config, software, gen, submit)
+  config/                # Pydantic models, TOML store, init wizard, doctor checks
+  software/              # Login-node artifact manager/rclone sync + software recipes
+  parsers/               # ORCA resource parser (%pal, %maxcore) & natural sorting
+  schedulers/            # Slurm and PBS Pro backends
+  generator/             # JobSpec validation, builder, and Jinja2 templates
+tests/
+  test_config.py         # Schema & doctor tests
+  test_orca_parser.py    # ORCA input parsing & natural sort tests
+  test_software.py       # Artifact registry & /scratch guard tests
+  test_generator.py      # Jinja2 rendering, bash -n / shellcheck, CLI tests
+  test_runtime_bash.py   # Local Bash runtime simulation (success, failure, SIGTERM trap, tar failure, massive)
+```
+
+## Roadmap (Future — `v0.2.0+`)
+
+Tracked features deferred from MVP `0.1.0`:
+
+- **F1. Local Slurm Mini-Cluster in Docker/Podman (Level-3 E2E tests):** `docker-compose` with 1 controller + 2 compute nodes reproducing `shared` vs `node-local` scratch topologies for real `sbatch`/`squeue`/`sacct`/multi-node testing.
+- **F2. Advanced Multi-Node Support:** distributed staging/cleanup (`sbcast`/`srun`) and hybrid MPI + container execution across multiple nodes (e.g., multi-node ORCA).
+- **F3. Queue Operations:** `cjobs status` (`squeue`/`sacct`/`qstat` summary), `cjobs cancel`, and `cjobs logs`.
+- **F4. Native Queue Throttling:** evolve legacy `queue_slurm.sh`/`queue_pbs.sh` into controlled batch submission respecting cluster queue-slot limits.
+- **F5. Post-Processing & Collection:** `cjobs collect` for selective extraction, convergence/status summaries, and optional `rclone` output upload.
+- **F6. Interactive Access & Isolated Scratch Inspection:** `cjobs shell` / `cjobs inspect` via `srun` / `qsub -I` for clusters with `scratch.direct_access = false`.
+- **F7. Extensibility:** user-defined software recipes and custom Jinja2 templates under `~/.config/cjobs/`, additional schedulers (SGE/LSF), and configurable archive compression (`.tar.zst`).
