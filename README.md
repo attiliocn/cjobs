@@ -1,4 +1,4 @@
-# cjobs (`v0.3.0`)
+# cjobs (`v0.4.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -15,7 +15,7 @@ HPC job generation and workflow suite for scientific computing (Slurm and PBS Pr
 
 ## Installation
 
-No repository clone is required on HPC login nodes:
+No repository clone is required on HPC login nodes (installs both `cjobs` and the short alias `cj`):
 
 ```bash
 # From GitHub (refactor branch)
