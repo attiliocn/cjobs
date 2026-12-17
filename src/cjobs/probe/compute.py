@@ -1,0 +1,265 @@
+"""Phase 2: Optional lightweight compute-node probe job."""
+
+from __future__ import annotations
+
+import shlex
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+from cjobs.config.models import ContainerRuntime, SchedulerType
+
+from .models import ComputeProbeInfo
+
+
+class ComputeProbeError(RuntimeError):
+    """Raised when the compute-node probe job fails to submit or complete."""
+
+
+def render_compute_probe_script(
+    *,
+    scheduler: SchedulerType,
+    output_file: Path,
+    sentinel_name: str,
+    scratch_base: str = "/scratch/$USER",
+    partition: str | None = None,
+    module_load: list[str] | None = None,
+) -> str:
+    """Render a minimal, self-contained Bash probe script for a compute node."""
+    lines: list[str] = ["#!/bin/bash"]
+
+    if scheduler == "slurm":
+        lines.extend(
+            [
+                "#SBATCH --job-name=cjobs-probe",
+                f"#SBATCH --output={shlex.quote(str(output_file.with_suffix('.stdout')))}",
+                "#SBATCH --nodes=1",
+                "#SBATCH --ntasks=1",
+                "#SBATCH --mem=1G",
+                "#SBATCH --time=00:05:00",
+            ]
+        )
+        if partition:
+            lines.append(f"#SBATCH --partition={partition}")
+    else:
+        lines.extend(
+            [
+                "#PBS -N cjobs-probe",
+                f"#PBS -o {shlex.quote(str(output_file.with_suffix('.stdout')))}",
+                f"#PBS -e {shlex.quote(str(output_file.with_suffix('.stderr')))}",
+                "#PBS -l select=1:ncpus=1:mem=1gb",
+                "#PBS -l walltime=00:05:00",
+            ]
+        )
+        if partition:
+            lines.append(f"#PBS -q {partition}")
+
+    lines.append("")
+    for mod in module_load or []:
+        lines.append(f"module load {shlex.quote(mod)} 2>/dev/null || true")
+
+    out_q = shlex.quote(str(output_file))
+    sentinel_q = shlex.quote(sentinel_name)
+
+    lines.extend(
+        [
+            f"OUT_FILE={out_q}",
+            f'SCRATCH_BASE="{scratch_base}"',
+            f"SENTINEL_NAME={sentinel_q}",
+            "",
+            'HOST_VAL="$(hostname 2>/dev/null || echo unknown)"',
+            'CPUS_VAL="$(nproc 2>/dev/null || echo "")"',
+            "MEM_VAL=\"$(free -m 2>/dev/null | awk '/^Mem:/ {print $2}')\"",
+            "SHM_VAL=\"$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $2}')\"",
+            'ULIMIT_STACK="$(ulimit -s 2>/dev/null || echo unknown)"',
+            'TMPDIR_VAL="${TMPDIR:-}"',
+            "",
+            "SCRATCH_WRITABLE=0",
+            'SCRATCH_FS=""',
+            'if mkdir -p "$SCRATCH_BASE" 2>/dev/null && touch "$SCRATCH_BASE/$SENTINEL_NAME" 2>/dev/null; then',
+            "    SCRATCH_WRITABLE=1",
+            '    SCRATCH_FS="$(df -PT "$SCRATCH_BASE" 2>/dev/null | awk \'NR==2 {print $2}\')"',
+            "fi",
+            "",
+            'CT_RUNTIME="none"',
+            'CT_VERSION=""',
+            "if command -v apptainer >/dev/null 2>&1; then",
+            '    CT_RUNTIME="apptainer"',
+            '    CT_VERSION="$(apptainer --version 2>/dev/null || true)"',
+            "elif command -v singularity >/dev/null 2>&1; then",
+            '    CT_RUNTIME="singularity"',
+            '    CT_VERSION="$(singularity --version 2>/dev/null || true)"',
+            "fi",
+            "",
+            'INET_VAL="unknown"',
+            "if command -v curl >/dev/null 2>&1; then",
+            "    if curl -sI --connect-timeout 3 --max-time 5 https://pypi.org >/dev/null 2>&1; then",
+            '        INET_VAL="true"',
+            "    else",
+            '        INET_VAL="false"',
+            "    fi",
+            "fi",
+            "",
+            'cat > "$OUT_FILE" <<EOF',
+            "HOSTNAME=$HOST_VAL",
+            "CPUS=$CPUS_VAL",
+            "MEM_TOTAL_MB=$MEM_VAL",
+            "SHM_SIZE_MB=$SHM_VAL",
+            "TMPDIR=$TMPDIR_VAL",
+            "SCRATCH_PATH=$SCRATCH_BASE",
+            "SCRATCH_FS_TYPE=$SCRATCH_FS",
+            "SCRATCH_WRITABLE=$SCRATCH_WRITABLE",
+            "CONTAINER_RUNTIME=$CT_RUNTIME",
+            "CONTAINER_VERSION=$CT_VERSION",
+            "OUTBOUND_INTERNET=$INET_VAL",
+            "ULIMIT_STACK=$ULIMIT_STACK",
+            "EOF",
+            "",
+            "exit 0",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _to_int(value: str) -> int | None:
+    try:
+        return int(value.strip())
+    except (ValueError, AttributeError):
+        return None
+
+
+def parse_compute_probe_output(
+    text: str,
+    *,
+    sentinel_visible_from_login: bool | None = None,
+) -> ComputeProbeInfo:
+    """Parse KEY=VALUE output written by the compute-node probe script."""
+    kv: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        kv[k.strip()] = v.strip()
+
+    raw_rt = kv.get("CONTAINER_RUNTIME", "none").lower()
+    rt: ContainerRuntime = raw_rt if raw_rt in ("apptainer", "singularity", "none") else "none"  # type: ignore[assignment]
+
+    raw_inet = kv.get("OUTBOUND_INTERNET", "unknown").lower()
+    inet: bool | None = True if raw_inet == "true" else (False if raw_inet == "false" else None)
+
+    return ComputeProbeInfo(
+        hostname=kv.get("HOSTNAME", ""),
+        cpus=_to_int(kv.get("CPUS", "")),
+        mem_total_mb=_to_int(kv.get("MEM_TOTAL_MB", "")),
+        shm_size_mb=_to_int(kv.get("SHM_SIZE_MB", "")),
+        tmpdir=kv.get("TMPDIR", ""),
+        scratch_path=kv.get("SCRATCH_PATH", ""),
+        scratch_fs_type=kv.get("SCRATCH_FS_TYPE", "").lower(),
+        scratch_writable=kv.get("SCRATCH_WRITABLE") == "1",
+        sentinel_visible_from_login=sentinel_visible_from_login,
+        container_runtime=rt,
+        container_version=kv.get("CONTAINER_VERSION", ""),
+        outbound_internet=inet,
+        ulimit_stack=kv.get("ULIMIT_STACK", ""),
+    )
+
+
+def run_compute_probe(
+    *,
+    scheduler: SchedulerType,
+    work_dir: Path,
+    scratch_base: str = "/scratch/$USER",
+    partition: str | None = None,
+    module_load: list[str] | None = None,
+    timeout_seconds: int = 180,
+) -> ComputeProbeInfo:
+    """Submit a tiny blocking probe job to a compute node and evaluate sentinel visibility."""
+    submit_bin = "sbatch" if scheduler == "slurm" else "qsub"
+    if not shutil.which(submit_bin):
+        raise ComputeProbeError(
+            f"Scheduler command '{submit_bin}' not found in PATH; cannot run compute-node probe."
+        )
+
+    probe_id = uuid.uuid4().hex[:8]
+    sentinel_name = f".cjobs_probe_{probe_id}"
+    script_path = work_dir / f".cjobs_probe_{probe_id}.sh"
+    out_path = work_dir / f".cjobs_probe_{probe_id}.out"
+
+    script_text = render_compute_probe_script(
+        scheduler=scheduler,
+        output_file=out_path,
+        sentinel_name=sentinel_name,
+        scratch_base=scratch_base,
+        partition=partition,
+        module_load=module_load,
+    )
+    script_path.write_text(script_text, encoding="utf-8")
+    script_path.chmod(0o755)
+
+    try:
+        if scheduler == "slurm":
+            cmd = ["sbatch", "--wait"]
+            if partition:
+                cmd.extend(["--partition", partition])
+            cmd.append(str(script_path))
+        else:
+            cmd = ["qsub", "-W", "block=true"]
+            if partition:
+                cmd.extend(["-q", partition])
+            cmd.append(str(script_path))
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ComputeProbeError(
+                f"Compute probe job timed out after {timeout_seconds}s waiting in queue."
+            ) from exc
+
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+            raise ComputeProbeError(f"Compute probe submission failed: {err}")
+
+        if not out_path.is_file():
+            raise ComputeProbeError(
+                f"Compute probe finished, but output file was not created: {out_path}"
+            )
+
+        raw_output = out_path.read_text(encoding="utf-8", errors="replace")
+        prelim = parse_compute_probe_output(raw_output)
+
+        # Check whether the sentinel written on the compute node is visible from the login node
+        sentinel_visible: bool | None = None
+        if prelim.scratch_writable and prelim.scratch_path:
+            sentinel_path = Path(prelim.scratch_path) / sentinel_name
+            if sentinel_path.exists():
+                sentinel_visible = True
+                try:
+                    sentinel_path.unlink()
+                except OSError:
+                    pass
+            else:
+                sentinel_visible = False
+
+        return parse_compute_probe_output(
+            raw_output,
+            sentinel_visible_from_login=sentinel_visible,
+        )
+    finally:
+        for temp_file in (
+            script_path,
+            out_path,
+            out_path.with_suffix(".stdout"),
+            out_path.with_suffix(".stderr"),
+        ):
+            try:
+                temp_file.unlink(missing_ok=True)
+            except OSError:
+                pass

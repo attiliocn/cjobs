@@ -14,6 +14,7 @@ from rich.table import Table
 from cjobs import __version__
 from cjobs.config import (
     CheckStatus,
+    CjobsConfig,
     ConfigError,
     get_config_path,
     load_config,
@@ -25,6 +26,14 @@ from cjobs.config.wizard import run_init_wizard
 from cjobs.generator import GenerationError, JobSpec, generate_jobs
 from cjobs.generator.builder import JobMode
 from cjobs.parsers.orca import OrcaParseError, natural_sort_key, validate_orca_batch
+from cjobs.probe import (
+    ComputeProbeError,
+    infer_cluster_profile,
+    probe_login_node,
+    render_markdown_report,
+    run_compute_probe,
+)
+from cjobs.probe.report import build_probe_report
 from cjobs.schedulers import get_scheduler_backend
 from cjobs.software import (
     SoftwareError,
@@ -146,6 +155,145 @@ def doctor(
     console.print(table)
     if has_fail:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def probe(
+    compute: Annotated[
+        bool,
+        typer.Option(
+            "--compute",
+            help="Submit a lightweight blocking probe job to a compute node to verify scratch topology and runtime.",
+        ),
+    ] = False,
+    partition: Annotated[
+        str | None,
+        typer.Option("--partition", "-P", help="Partition/queue for the --compute probe job."),
+    ] = None,
+    scratch_dir: Annotated[
+        str,
+        typer.Option("--scratch-dir", help="Candidate scratch base directory to probe."),
+    ] = "/scratch/$USER",
+    save_profile: Annotated[
+        str | None,
+        typer.Option(
+            "--save-profile",
+            help="Save the inferred cluster profile to config.toml under this name and set it active.",
+        ),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write report to a file (.md or .json)."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Print the full probe report as JSON to stdout."),
+    ] = False,
+    config_path: Annotated[
+        Path | None,
+        typer.Option("--config", help="Override path to config.toml (used with --save-profile)."),
+    ] = None,
+) -> None:
+    """Map cluster structure automatically (scheduler, partitions, filesystems, and optional compute node)."""
+    login_info = probe_login_node(scratch_candidates=[scratch_dir])
+    compute_info = None
+
+    if compute:
+        scheduler = "pbs-pro" if login_info.scheduler == "pbs-pro" else "slurm"
+        console.print(
+            f"[cyan]Running compute-node probe[/cyan] (scheduler={scheduler}, scratch={scratch_dir})..."
+        )
+        try:
+            compute_info = run_compute_probe(
+                scheduler=scheduler,
+                work_dir=Path.cwd(),
+                scratch_base=scratch_dir,
+                partition=partition,
+            )
+        except ComputeProbeError as exc:
+            err_console.print(f"[red]ERROR:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+
+    report = build_probe_report(login_info, compute_info, scratch_base=scratch_dir)
+
+    if output is not None:
+        if output.suffix.lower() == ".json":
+            output.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        else:
+            output.write_text(render_markdown_report(report), encoding="utf-8")
+        console.print(f"[green]Probe report written:[/green] {output}")
+
+    if save_profile:
+        inferred = infer_cluster_profile(report, default_partition=partition)
+        target_cfg_path = get_config_path(config_path)
+        existing_cfg: CjobsConfig | None = None
+        if target_cfg_path.is_file():
+            try:
+                existing_cfg = load_config(target_cfg_path)
+            except ConfigError:
+                existing_cfg = None
+
+        if existing_cfg is not None:
+            profiles = {**existing_cfg.profiles, save_profile: inferred}
+            new_cfg = CjobsConfig(
+                schema_version=existing_cfg.schema_version,
+                active_profile=save_profile,
+                profiles=profiles,
+                software=dict(existing_cfg.software),
+            )
+        else:
+            new_cfg = CjobsConfig(active_profile=save_profile, profiles={save_profile: inferred})
+
+        saved = save_config(new_cfg, target_cfg_path)
+        Path(inferred.software_store.local_dir).expanduser().mkdir(parents=True, exist_ok=True)
+        console.print(
+            f"[green]Saved inferred profile[/green] [cyan]{save_profile}[/cyan] to {saved}"
+        )
+
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+
+    summary = Table(title=f"Cluster Probe — {report.login.hostname}")
+    summary.add_column("Property", style="bold")
+    summary.add_column("Value")
+    summary.add_row(
+        "Scheduler (detected)",
+        f"{report.login.scheduler} ({report.login.scheduler_version or 'n/a'})",
+    )
+    summary.add_row("OS", report.login.os_release or "unknown")
+    summary.add_row(
+        "Inferred scratch",
+        f"{report.inferred_scratch_base} (topology={report.inferred_scratch_topology}, direct_access={report.inferred_direct_access})",
+    )
+    summary.add_row("Inferred container runtime", report.inferred_container_runtime)
+    summary.add_row("Environment modules", "yes" if report.login.has_environment_modules else "no")
+    if report.compute is not None:
+        summary.add_row(
+            "Compute node",
+            f"{report.compute.hostname} (cpus={report.compute.cpus}, mem={report.compute.mem_total_mb}MB, "
+            f"fs={report.compute.scratch_fs_type or 'n/a'}, internet={report.compute.outbound_internet})",
+        )
+    console.print(summary)
+
+    if report.login.partitions:
+        ptable = Table(title="Partitions / Queues")
+        ptable.add_column("Name", style="bold")
+        ptable.add_column("Nodes")
+        ptable.add_column("CPUs")
+        ptable.add_column("Mem (MB)")
+        ptable.add_column("TmpDisk")
+        ptable.add_column("MaxTime")
+        ptable.add_column("GRES")
+        for p in report.login.partitions:
+            label = f"{p.name} *" if p.is_default else p.name
+            ptable.add_row(
+                label, p.nodes, p.cpus_per_node, p.mem_mb, p.tmp_disk_mb, p.max_time, p.gres
+            )
+        console.print(ptable)
+
+    for note in report.notes:
+        console.print(f"[dim]Note:[/dim] {note}")
 
 
 @config_app.command("path")
