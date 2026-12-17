@@ -174,3 +174,10 @@ def test_cli_init_gen_auto_orca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     script_text = (work_dir / "cjobs_waters.sh").read_text()
     assert "#SBATCH --ntasks=4" in script_text
     assert "#SBATCH --mem=64G" in script_text
+
+
+def test_cli_no_args_prints_ascii_banner_and_help() -> None:
+    res = runner.invoke(app, [])
+    assert res.exit_code == 0
+    assert "/ __|| |/ _ \\" in res.output
+    assert "Commands" in res.output

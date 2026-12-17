@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cjobs"
-version = "0.3.0"
+version = "0.4.0"
 description = "HPC job generation and workflow suite for scientific computing"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,6 +19,7 @@ dependencies = [
 
 [project.scripts]
 cjobs = "cjobs.cli:app"
+cj = "cjobs.cli:app"
 
 [dependency-groups]
 dev = [

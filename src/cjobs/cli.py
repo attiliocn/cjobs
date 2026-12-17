@@ -48,7 +48,6 @@ from cjobs.software import (
 app = typer.Typer(
     name="cjobs",
     help="HPC job generation and workflow suite for scientific computing.",
-    no_args_is_help=True,
     rich_markup_mode="rich",
 )
 config_app = typer.Typer(help="Inspect and switch cjobs cluster profiles.", no_args_is_help=True)
@@ -62,6 +61,15 @@ app.add_typer(software_app, name="software")
 console = Console()
 err_console = Console(stderr=True)
 
+BANNER = r"""
+       _       _
+  ___ (_) ___ | |__  ___
+ / __|| |/ _ \| '_ \/ __|
+| (__ | | (_) | |_) \__ \
+ \___|/ |\___/|_.__/|___/
+    |__/
+""".strip("\n")
+
 
 def _version_callback(value: bool) -> None:
     if value:
@@ -69,8 +77,9 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def main(
+    ctx: typer.Context,
     version: Annotated[
         bool,
         typer.Option(
@@ -83,6 +92,13 @@ def main(
     ] = False,
 ) -> None:
     """cjobs HPC suite."""
+    if ctx.invoked_subcommand is None:
+        console.print(f"[bold cyan]{BANNER}[/bold cyan]")
+        console.print(
+            f"[dim]HPC Job & Workflow Suite · v{__version__} · alias:[/dim] [bold]cj[/bold]\n"
+        )
+        typer.echo(ctx.get_help())
+        raise typer.Exit()
 
 
 @app.command()
