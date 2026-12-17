@@ -25,3 +25,4 @@ Global operational guidelines for agents, applicable across any session and repo
 
 ## Repository-Specific Overrides
 1. On branch `refactor`, the agent is authorized to stage, commit, and push autonomously (other branches, including `main`, still require explicit authorization).
+2. The agent autonomously manages Semantic Versioning (`SemVer 2.0.0`, per `commit-guide`) across `pyproject.toml` and `src/cjobs/__init__.py`: keep `0.1.0` as the current MVP baseline, and for subsequent changes bump `PATCH` (`0.y.z+1`) for bug fixes and `MINOR` (`0.y+1.0`) for new features or breaking changes during `0.y.z` (and standard `MAJOR`/`MINOR`/`PATCH` once `>= 1.0.0`).
