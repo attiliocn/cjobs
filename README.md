@@ -15,6 +15,8 @@ HPC job generation and workflow suite for scientific computing (Slurm and PBS Pr
 
 ## Installation
 
+First, install [`uv`](https://docs.astral.sh/uv/getting-started/installation/) on your machine or HPC login node (no root privileges required).
+
 No repository clone is required on HPC login nodes (installs both `cjobs` and the short alias `cj`):
 
 ```bash
