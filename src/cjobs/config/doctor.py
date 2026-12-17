@@ -125,80 +125,109 @@ def run_doctor(
                 CheckResult(f"tool:{tool}", CheckStatus.FAIL, f"Required tool '{tool}' not in PATH")
             )
 
-    # 5. Persistent software directory in $HOME
-    software_dir = Path(profile.software_store.local_dir).expanduser()
-    if software_dir.is_dir() and os.access(software_dir, os.W_OK):
-        results.append(
-            CheckResult("software-dir", CheckStatus.OK, f"Writable directory: {software_dir}")
-        )
-    elif software_dir.exists():
-        results.append(
-            CheckResult(
-                "software-dir", CheckStatus.FAIL, f"Not a writable directory: {software_dir}"
-            )
-        )
-    else:
-        results.append(
-            CheckResult(
-                "software-dir",
-                CheckStatus.WARN,
-                f"Directory does not exist yet: {software_dir} (will be created on 'cjobs init' or 'cjobs software sync')",
-            )
-        )
-
-    # 6. Registered software artifacts
-    for alias, entry in sorted(config.software.items()):
-        artifact = _resolve_software_path(software_dir, entry.path)
-        if artifact.is_file():
-            results.append(
-                CheckResult(
-                    f"software:{alias}",
-                    CheckStatus.OK,
-                    f"{entry.software} ({entry.kind}) -> {artifact}",
-                )
-            )
-        else:
-            results.append(
-                CheckResult(
-                    f"software:{alias}",
-                    CheckStatus.FAIL,
-                    f"Missing artifact for '{alias}': {artifact}",
-                )
-            )
-
-    # 7. Optional rclone remote
-    remote = profile.software_store.rclone_remote
-    if remote:
-        rclone_bin = shutil.which("rclone")
-        if not rclone_bin:
-            results.append(
-                CheckResult(
-                    "rclone",
-                    CheckStatus.FAIL,
-                    f"rclone_remote='{remote}' configured, but 'rclone' is not installed in PATH",
-                )
-            )
-        elif check_remote:
-            proc = subprocess.run(
-                [rclone_bin, "lsf", remote],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-            if proc.returncode == 0:
-                results.append(CheckResult("rclone", CheckStatus.OK, f"Remote reachable: {remote}"))
-            else:
-                err = proc.stderr.strip() or f"exit code {proc.returncode}"
+    # 5. Persistent software sources ($HOME, shared group dirs, rclone caches)
+    sources = profile.software_store.resolved_sources()
+    source_dirs: list[Path] = []
+    for src in sources:
+        src_dir = Path(src.path).expanduser()
+        source_dirs.append(src_dir)
+        check_name = f"source:{src.name}"
+        if src.readonly:
+            if src_dir.is_dir() and os.access(src_dir, os.R_OK):
                 results.append(
-                    CheckResult("rclone", CheckStatus.FAIL, f"Remote '{remote}' failed: {err}")
+                    CheckResult(check_name, CheckStatus.OK, f"Readable shared dir: {src_dir}")
                 )
+            else:
+                results.append(
+                    CheckResult(
+                        check_name, CheckStatus.FAIL, f"Not a readable directory: {src_dir}"
+                    )
+                )
+        else:
+            if src_dir.is_dir() and os.access(src_dir, os.W_OK):
+                results.append(
+                    CheckResult(check_name, CheckStatus.OK, f"Writable directory: {src_dir}")
+                )
+            elif src_dir.exists():
+                results.append(
+                    CheckResult(
+                        check_name, CheckStatus.FAIL, f"Not a writable directory: {src_dir}"
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        check_name,
+                        CheckStatus.WARN,
+                        f"Directory does not exist yet: {src_dir} (will be created on sync/init)",
+                    )
+                )
+
+        if src.kind == "rclone" and src.remote:
+            rclone_bin = shutil.which("rclone")
+            rclone_check = f"rclone:{src.name}"
+            if not rclone_bin:
+                results.append(
+                    CheckResult(
+                        rclone_check,
+                        CheckStatus.FAIL,
+                        f"remote='{src.remote}' configured, but 'rclone' is not installed in PATH",
+                    )
+                )
+            elif check_remote:
+                proc = subprocess.run(
+                    [rclone_bin, "lsf", src.remote],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    results.append(
+                        CheckResult(rclone_check, CheckStatus.OK, f"Remote reachable: {src.remote}")
+                    )
+                else:
+                    err = proc.stderr.strip() or f"exit code {proc.returncode}"
+                    results.append(
+                        CheckResult(
+                            rclone_check, CheckStatus.FAIL, f"Remote '{src.remote}' failed: {err}"
+                        )
+                    )
+            else:
+                results.append(
+                    CheckResult(
+                        rclone_check,
+                        CheckStatus.OK,
+                        f"Found rclone (remote: {src.remote}; pass --check-remote to probe connectivity)",
+                    )
+                )
+
+    # 6. Registered software artifacts (resolved across all sources in priority order)
+    for alias, entry in sorted(config.software.items()):
+        candidate = Path(entry.path).expanduser()
+        if candidate.is_absolute():
+            matched = candidate if candidate.is_file() else None
+            fallback_path = candidate
+        else:
+            matched = next(
+                ((d / candidate) for d in source_dirs if (d / candidate).is_file()), None
+            )
+            fallback_path = (source_dirs[0] / candidate) if source_dirs else candidate
+
+        if matched is not None:
+            results.append(
+                CheckResult(
+                    f"software:{alias}",
+                    CheckStatus.OK,
+                    f"{entry.software} ({entry.kind}) -> {matched}",
+                )
+            )
         else:
             results.append(
                 CheckResult(
-                    "rclone",
-                    CheckStatus.OK,
-                    f"Found rclone at {rclone_bin} (remote: {remote}; pass --check-remote to probe connectivity)",
+                    f"software:{alias}",
+                    CheckStatus.FAIL,
+                    f"Missing artifact for '{alias}': {fallback_path}",
                 )
             )
 

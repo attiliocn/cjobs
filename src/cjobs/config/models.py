@@ -10,6 +10,7 @@ SchedulerType = Literal["slurm", "pbs-pro"]
 ScratchTopology = Literal["shared", "node-local"]
 ContainerRuntime = Literal["apptainer", "singularity", "none"]
 SoftwareKind = Literal["container", "binary"]
+SoftwareSourceKind = Literal["local", "rclone"]
 
 
 class ScratchConfig(BaseModel):
@@ -54,16 +55,75 @@ class ContainerConfig(BaseModel):
     )
 
 
+class SoftwareSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="Short source identifier (e.g. 'home', 'group', 'gdrive').")
+    kind: SoftwareSourceKind = Field(
+        default="local",
+        description="'local' for persistent directories ($HOME, shared group folders) or 'rclone' for cloud remotes.",
+    )
+    path: str = Field(
+        description="Persistent directory path (for 'rclone', the local cache directory in $HOME; never /scratch).",
+    )
+    remote: str | None = Field(
+        default=None,
+        description="rclone remote path (e.g. 'gdrive:containers'), required when kind='rclone'.",
+    )
+    readonly: bool = Field(
+        default=False,
+        description="Set true for read-only shared group directories.",
+    )
+
+    @field_validator("name", "path")
+    @classmethod
+    def _non_empty(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be empty")
+        return stripped
+
+    @field_validator("path")
+    @classmethod
+    def _source_not_in_scratch(cls, value: str) -> str:
+        normalized = value.strip().rstrip("/")
+        if normalized == "/scratch" or normalized.startswith("/scratch/"):
+            raise ValueError(
+                "software source path must live in $HOME or persistent storage, never in /scratch"
+            )
+        return value.strip()
+
+    @field_validator("remote")
+    @classmethod
+    def _normalize_source_remote(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @model_validator(mode="after")
+    def _validate_rclone_fields(self) -> SoftwareSource:
+        if self.kind == "rclone":
+            if not self.remote:
+                raise ValueError("kind='rclone' requires 'remote' to be set")
+            if self.readonly:
+                raise ValueError("kind='rclone' cache directory cannot be readonly=true")
+        return self
+
+
 class SoftwareStoreConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     local_dir: str = Field(
         default="~/cjobs-software",
-        description="Persistent directory in $HOME storing containers/binaries (never in /scratch).",
+        description="Default persistent directory in $HOME storing containers/binaries (never in /scratch).",
     )
     rclone_remote: str | None = Field(
         default=None,
-        description="Optional rclone remote (e.g. 'gdrive:containers') synced on the login node.",
+        description="Optional default rclone remote (e.g. 'gdrive:containers') synced on the login node.",
+    )
+    sources: list[SoftwareSource] = Field(
+        default_factory=list,
+        description="Ordered list of software sources (personal $HOME, shared group folders, rclone remotes).",
     )
 
     @field_validator("local_dir")
@@ -86,6 +146,27 @@ class SoftwareStoreConfig(BaseModel):
             return None
         stripped = value.strip()
         return stripped or None
+
+    def resolved_sources(self) -> list[SoftwareSource]:
+        """Return configured sources in priority order, falling back to legacy local_dir/rclone_remote."""
+        if self.sources:
+            return list(self.sources)
+        if self.rclone_remote:
+            return [
+                SoftwareSource(
+                    name="default",
+                    kind="rclone",
+                    path=self.local_dir,
+                    remote=self.rclone_remote,
+                )
+            ]
+        return [
+            SoftwareSource(
+                name="default",
+                kind="local",
+                path=self.local_dir,
+            )
+        ]
 
 
 class SoftwareEntry(BaseModel):

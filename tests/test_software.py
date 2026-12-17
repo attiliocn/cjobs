@@ -5,14 +5,31 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
 
-from cjobs.config import CjobsConfig, ClusterProfile, SoftwareStoreConfig, load_config, save_config
+from cjobs.cli import app
+from cjobs.config import (
+    CheckStatus,
+    CjobsConfig,
+    ClusterProfile,
+    SoftwareSource,
+    SoftwareStoreConfig,
+    load_config,
+    run_doctor,
+    save_config,
+)
 from cjobs.software import (
     SoftwareError,
+    add_software_source,
     list_local_artifacts,
+    list_source_artifacts,
+    parse_module_avail_output,
     register_software,
     resolve_artifact,
 )
+
+runner = CliRunner()
 
 
 def test_list_and_resolve_artifacts(tmp_path: Path) -> None:
@@ -52,3 +69,139 @@ def test_resolve_artifact_rejects_scratch_path(tmp_path: Path) -> None:
     cfg = CjobsConfig(profiles={"default": profile})
     with pytest.raises(SoftwareError, match="never in /scratch"):
         resolve_artifact(cfg, profile, "/scratch/user/orca.sif", require_exists=False)
+
+
+def test_multiple_sources_priority_and_readonly_doctor(tmp_path: Path) -> None:
+    home_dir = tmp_path / "home_sw"
+    group_dir = tmp_path / "group_sw"
+    gdrive_dir = tmp_path / "gdrive_cache"
+    for d in (home_dir, group_dir, gdrive_dir):
+        d.mkdir()
+
+    # Same filename in both home and group: home has higher priority
+    (home_dir / "orca.sif").write_text("personal orca")
+    (group_dir / "orca.sif").write_text("group orca")
+    (group_dir / "g16.sif").write_text("group g16")
+    (gdrive_dir / "xtb.sif").write_text("drive xtb")
+
+    store = SoftwareStoreConfig(
+        local_dir=str(home_dir),
+        sources=[
+            SoftwareSource(name="home", kind="local", path=str(home_dir)),
+            SoftwareSource(name="group", kind="local", path=str(group_dir), readonly=True),
+            SoftwareSource(
+                name="gdrive",
+                kind="rclone",
+                path=str(gdrive_dir),
+                remote="sintcatmol:containers",
+            ),
+        ],
+    )
+    profile = ClusterProfile(software_store=store)
+    cfg = CjobsConfig(profiles={"default": profile})
+    cfg_file = tmp_path / "config.toml"
+    save_config(cfg, cfg_file)
+
+    listings = list_source_artifacts(profile)
+    assert [(item.source_name, item.path.name) for item in listings] == [
+        ("home", "orca.sif"),
+        ("group", "g16.sif"),
+        ("group", "orca.sif"),
+        ("gdrive", "xtb.sif"),
+    ]
+
+    # Priority resolution: home wins for orca.sif, group resolves g16.sif, gdrive resolves xtb.sif
+    resolved_orca = resolve_artifact(cfg, profile, "orca.sif")
+    assert resolved_orca.path == home_dir / "orca.sif"
+    assert resolved_orca.source_name == "home"
+
+    resolved_g16 = resolve_artifact(cfg, profile, "g16.sif", expected_software="gaussian")
+    assert resolved_g16.path == group_dir / "g16.sif"
+    assert resolved_g16.source_name == "group"
+
+    resolved_xtb = resolve_artifact(cfg, profile, "xtb.sif", expected_software="xtb")
+    assert resolved_xtb.path == gdrive_dir / "xtb.sif"
+    assert resolved_xtb.source_name == "gdrive"
+
+    # Doctor checks all sources cleanly (including readonly group dir)
+    checks = {r.name: r for r in run_doctor(config_path=cfg_file)}
+    assert checks["source:home"].status == CheckStatus.OK
+    assert checks["source:group"].status == CheckStatus.OK
+    assert "Readable shared dir" in checks["source:group"].detail
+
+
+def test_software_source_validation_rules() -> None:
+    with pytest.raises(ValidationError, match="never in /scratch"):
+        SoftwareSource(name="bad", kind="local", path="/scratch/group")
+    with pytest.raises(ValidationError, match="requires 'remote'"):
+        SoftwareSource(name="bad", kind="rclone", path="~/cache")
+    with pytest.raises(ValidationError, match="cannot be readonly"):
+        SoftwareSource(name="bad", kind="rclone", path="~/cache", remote="gdrive:ct", readonly=True)
+
+
+def test_add_software_source_and_cli(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    home_dir = tmp_path / "home_sw"
+    group_dir = tmp_path / "group_sw"
+    home_dir.mkdir()
+    group_dir.mkdir()
+
+    cfg = CjobsConfig(
+        profiles={
+            "default": ClusterProfile(software_store=SoftwareStoreConfig(local_dir=str(home_dir)))
+        }
+    )
+    save_config(cfg, cfg_file)
+
+    add_software_source(
+        cfg,
+        name="group",
+        path=str(group_dir),
+        readonly=True,
+        config_path=cfg_file,
+    )
+    reloaded = load_config(cfg_file)
+    sources = reloaded.profiles["default"].software_store.resolved_sources()
+    assert [s.name for s in sources] == ["default", "group"]
+    assert sources[1].readonly is True
+
+    res = runner.invoke(app, ["software", "source", "list", "--config", str(cfg_file)])
+    assert res.exit_code == 0, res.output
+    assert "group" in res.output
+    assert "read-only" in res.output
+
+
+def test_parse_module_avail_output() -> None:
+    sample = (
+        "/opt/ohpc/pub/modulefiles:\n"
+        "orca/\n"
+        "orca/5.0.4\n"
+        "orca/6.1.1(default)\n"
+        "singularity/3.11.4\n"
+        "--- /usr/share/modules ---\n"
+        "gcc/12.2.0\n"
+        "openmpi/4.1.6\n"
+        "Where:\n"
+        "D: Default Module\n"
+    )
+    all_mods = parse_module_avail_output(sample)
+    assert all_mods == [
+        "gcc/12.2.0",
+        "openmpi/4.1.6",
+        "orca/5.0.4",
+        "orca/6.1.1(default)",
+        "singularity/3.11.4",
+    ]
+    orca_only = parse_module_avail_output(sample, filter_text="ORCA")
+    assert orca_only == ["orca/5.0.4", "orca/6.1.1(default)"]
+
+
+def test_cli_software_modules(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "cjobs.cli.list_available_modules",
+        lambda filter_text=None: (True, ["orca/6.1.1", "singularity/3.11"]),
+    )
+    res = runner.invoke(app, ["software", "modules"])
+    assert res.exit_code == 0, res.output
+    assert "orca/6.1.1" in res.output
+    assert "singularity/3.11" in res.output

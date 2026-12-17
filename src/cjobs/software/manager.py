@@ -1,4 +1,4 @@
-"""Login-node software and container registry + optional rclone sync."""
+"""Login-node multi-source software/container manager, rclone sync, and module avail."""
 
 from __future__ import annotations
 
@@ -8,12 +8,28 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from cjobs.config.models import CjobsConfig, ClusterProfile, SoftwareEntry, SoftwareKind
+from cjobs.config.models import (
+    CjobsConfig,
+    ClusterProfile,
+    SoftwareEntry,
+    SoftwareKind,
+    SoftwareSource,
+    SoftwareSourceKind,
+)
 from cjobs.config.store import save_config
 
 
 class SoftwareError(RuntimeError):
-    """Raised when a software artifact cannot be resolved or synced."""
+    """Raised when a software artifact or source cannot be resolved or synced."""
+
+
+@dataclass(frozen=True)
+class ArtifactListing:
+    source_name: str
+    source_kind: SoftwareSourceKind
+    path: Path
+    kind: SoftwareKind
+    readonly: bool = False
 
 
 @dataclass(frozen=True)
@@ -22,24 +38,65 @@ class ResolvedArtifact:
     software: str
     kind: SoftwareKind
     path: Path
+    source_name: str | None = None
 
 
-def get_software_dir(profile: ClusterProfile) -> Path:
-    return Path(profile.software_store.local_dir).expanduser()
+def get_software_dirs(profile: ClusterProfile) -> list[tuple[SoftwareSource, Path]]:
+    """Return all configured software sources with their expanded persistent directories."""
+    return [(src, Path(src.path).expanduser()) for src in profile.software_store.resolved_sources()]
+
+
+def list_source_artifacts(profile: ClusterProfile) -> list[ArtifactListing]:
+    """Scan all configured software sources in priority order for .sif containers and executables."""
+    listings: list[ArtifactListing] = []
+    for src, src_dir in get_software_dirs(profile):
+        if not src_dir.is_dir():
+            continue
+        try:
+            items = sorted(src_dir.iterdir(), key=lambda p: p.name.lower())
+        except PermissionError:
+            continue
+        for item in items:
+            if not item.is_file():
+                continue
+            if item.suffix == ".sif":
+                listings.append(
+                    ArtifactListing(
+                        source_name=src.name,
+                        source_kind=src.kind,
+                        path=item,
+                        kind="container",
+                        readonly=src.readonly,
+                    )
+                )
+            elif os.access(item, os.X_OK):
+                listings.append(
+                    ArtifactListing(
+                        source_name=src.name,
+                        source_kind=src.kind,
+                        path=item,
+                        kind="binary",
+                        readonly=src.readonly,
+                    )
+                )
+    return listings
 
 
 def list_local_artifacts(profile: ClusterProfile) -> list[Path]:
-    """List container (.sif) and executable files stored in the persistent software directory."""
-    software_dir = get_software_dir(profile)
-    if not software_dir.is_dir():
-        return []
-    artifacts: list[Path] = []
-    for item in sorted(software_dir.iterdir(), key=lambda p: p.name.lower()):
-        if not item.is_file():
-            continue
-        if item.suffix == ".sif" or os.access(item, os.X_OK):
-            artifacts.append(item)
-    return artifacts
+    """Return flat list of artifact Paths across all configured sources (backward-compatible helper)."""
+    return [entry.path for entry in list_source_artifacts(profile)]
+
+
+def _find_in_sources(profile: ClusterProfile, rel_path: Path) -> tuple[Path, str | None]:
+    sources = get_software_dirs(profile)
+    for src, src_dir in sources:
+        candidate = src_dir / rel_path
+        if candidate.is_file():
+            return candidate, src.name
+    # Not found: return first source path for clear error reporting
+    if sources:
+        return sources[0][1] / rel_path, sources[0][0].name
+    return rel_path, None
 
 
 def resolve_artifact(
@@ -50,8 +107,8 @@ def resolve_artifact(
     expected_software: str | None = None,
     require_exists: bool = True,
 ) -> ResolvedArtifact:
-    """Resolve an alias, local filename, or explicit persistent path to a software artifact."""
-    software_dir = get_software_dir(profile)
+    """Resolve an alias, filename across configured sources, or explicit persistent path."""
+    source_name: str | None = None
 
     if target in config.software:
         entry = config.software[target]
@@ -61,7 +118,10 @@ def resolve_artifact(
                 f"not '{expected_software}'."
             )
         candidate = Path(entry.path).expanduser()
-        resolved = candidate if candidate.is_absolute() else software_dir / candidate
+        if candidate.is_absolute():
+            resolved = candidate
+        else:
+            resolved, source_name = _find_in_sources(profile, candidate)
         kind = entry.kind
         software_name = entry.software
         alias: str | None = target
@@ -70,7 +130,7 @@ def resolve_artifact(
         if raw_path.is_absolute() or raw_path.parent != Path("."):
             resolved = raw_path.resolve()
         else:
-            resolved = software_dir / raw_path
+            resolved, source_name = _find_in_sources(profile, raw_path)
         kind = "container" if resolved.suffix == ".sif" else "binary"
         software_name = expected_software or "orca"
         alias = None
@@ -82,8 +142,10 @@ def resolve_artifact(
         )
 
     if require_exists and not resolved.is_file():
+        checked = ", ".join(str(d) for _, d in get_software_dirs(profile))
         raise SoftwareError(
             f"Software artifact not found: {resolved}\n"
+            f"Searched sources: {checked}\n"
             "Verify the path or run 'cjobs software sync' / 'cjobs software list'."
         )
 
@@ -92,6 +154,7 @@ def resolve_artifact(
         software=software_name,
         kind=kind,
         path=resolved,
+        source_name=source_name,
     )
 
 
@@ -120,32 +183,129 @@ def register_software(
     return saved, entry
 
 
+def add_software_source(
+    config: CjobsConfig,
+    *,
+    profile_name: str | None = None,
+    name: str,
+    path: str,
+    remote: str | None = None,
+    readonly: bool = False,
+    config_path: Path | None = None,
+) -> tuple[Path, SoftwareSource]:
+    """Add or update a named software source on a cluster profile."""
+    target_profile_name, prof = config.get_profile(profile_name)
+    kind: SoftwareSourceKind = "rclone" if remote else "local"
+    new_source = SoftwareSource(
+        name=name,
+        kind=kind,
+        path=path,
+        remote=remote,
+        readonly=readonly,
+    )
+    existing_sources = list(prof.software_store.resolved_sources())
+    updated_sources = [s for s in existing_sources if s.name != name]
+    updated_sources.append(new_source)
+
+    new_store = prof.software_store.model_copy(update={"sources": updated_sources})
+    new_prof = prof.model_copy(update={"software_store": new_store})
+    new_cfg = config.model_copy(
+        update={"profiles": {**config.profiles, target_profile_name: new_prof}}
+    )
+    saved = save_config(new_cfg, config_path)
+    return saved, new_source
+
+
 def sync_from_remote(
     profile: ClusterProfile,
     *,
+    source_name: str | None = None,
     dry_run: bool = False,
-) -> subprocess.CompletedProcess[str]:
-    """Sync containers/binaries from the configured rclone remote into persistent $HOME storage."""
-    remote = profile.software_store.rclone_remote
-    if not remote:
+) -> list[tuple[SoftwareSource, subprocess.CompletedProcess[str]]]:
+    """Sync all configured rclone sources (or a single named source) into persistent $HOME storage."""
+    rclone_sources = [
+        s for s in profile.software_store.resolved_sources() if s.kind == "rclone" and s.remote
+    ]
+    if source_name is not None:
+        rclone_sources = [s for s in rclone_sources if s.name == source_name]
+        if not rclone_sources:
+            raise SoftwareError(
+                f"No rclone software source named '{source_name}' found in the active profile."
+            )
+
+    if not rclone_sources:
         raise SoftwareError(
-            "No rclone_remote configured in the active cluster profile.\n"
-            "Set software_store.rclone_remote in config.toml or run 'cjobs init'."
+            "No rclone software sources configured in the active cluster profile.\n"
+            "Add one with 'cjobs software source add gdrive ~/cjobs-software/gdrive --remote gdrive:containers'."
         )
 
     rclone_bin = shutil.which("rclone")
     if not rclone_bin:
         raise SoftwareError("'rclone' is not installed or not in PATH on this login node.")
 
-    local_dir = get_software_dir(profile)
-    local_dir.mkdir(parents=True, exist_ok=True)
+    results: list[tuple[SoftwareSource, subprocess.CompletedProcess[str]]] = []
+    for src in rclone_sources:
+        assert src.remote is not None
+        local_dir = Path(src.path).expanduser()
+        local_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [rclone_bin, "copy", "--progress", src.remote, str(local_dir)]
+        if dry_run:
+            cmd.append("--dry-run")
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+            raise SoftwareError(f"rclone sync failed for source '{src.name}' ({src.remote}): {err}")
+        results.append((src, proc))
 
-    cmd = [rclone_bin, "copy", "--progress", remote, str(local_dir)]
-    if dry_run:
-        cmd.append("--dry-run")
+    return results
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
-        raise SoftwareError(f"rclone sync failed: {err}")
-    return proc
+
+def parse_module_avail_output(raw_output: str, *, filter_text: str | None = None) -> list[str]:
+    """Parse terse `module -t avail` output (Lmod or Tcl Environment Modules) into module names."""
+    modules: list[str] = []
+    needle = filter_text.lower().strip() if filter_text else None
+
+    for raw_line in raw_output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # Skip section headers (e.g. '/opt/modulefiles:' or '--- /usr/share/modules ---')
+        if line.endswith(":") or line.startswith("-") or line.startswith("Where:"):
+            continue
+        # Skip Lmod legend lines like 'D: Default Module'
+        if ":" in line and " " in line:
+            continue
+        # Skip bare category directories ending in '/' (Lmod terse output emits 'orca/' before 'orca/6.1.1')
+        if line.endswith("/"):
+            continue
+        if needle and needle not in line.lower():
+            continue
+        if line not in modules:
+            modules.append(line)
+
+    modules.sort(key=str.lower)
+    return modules
+
+
+def list_available_modules(
+    *, filter_text: str | None = None, timeout: int = 10
+) -> tuple[bool, list[str]]:
+    """Query `module -t avail` via a login shell. Returns (modules_supported, module_names)."""
+    # Note: both Lmod and Tcl Modules write `module avail` output to stderr.
+    shell_cmd = "if type module >/dev/null 2>&1; then module -t avail; else exit 127; fi"
+    try:
+        proc = subprocess.run(
+            ["bash", "-lc", shell_cmd],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, []
+
+    if proc.returncode == 127:
+        return False, []
+
+    combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
+    return True, parse_module_avail_output(combined, filter_text=filter_text)

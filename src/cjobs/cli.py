@@ -38,8 +38,10 @@ from cjobs.probe.report import build_probe_report
 from cjobs.schedulers import get_scheduler_backend
 from cjobs.software import (
     SoftwareError,
+    add_software_source,
     get_recipe,
-    list_local_artifacts,
+    list_available_modules,
+    list_source_artifacts,
     register_software,
     resolve_artifact,
     sync_from_remote,
@@ -52,9 +54,14 @@ app = typer.Typer(
 )
 config_app = typer.Typer(help="Inspect and switch cjobs cluster profiles.", no_args_is_help=True)
 software_app = typer.Typer(
-    help="Manage containers and binaries in persistent $HOME storage.",
+    help="Manage containers, binaries, multi-source paths, and cluster modules.",
     no_args_is_help=True,
 )
+source_app = typer.Typer(
+    help="Manage ordered software sources ($HOME, shared group folders, rclone remotes).",
+    no_args_is_help=True,
+)
+software_app.add_typer(source_app, name="source")
 app.add_typer(config_app, name="config")
 app.add_typer(software_app, name="software")
 
@@ -421,9 +428,19 @@ def config_use(
 @software_app.command("list")
 def software_list(
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    modules: Annotated[
+        bool,
+        typer.Option(
+            "--modules", "-m", help="Also list available cluster modules (`module avail`)."
+        ),
+    ] = False,
+    module_filter: Annotated[
+        str | None,
+        typer.Option("--filter", "-f", help="Optional case-insensitive filter for module names."),
+    ] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """List registered software aliases and local artifacts in $HOME."""
+    """List registered aliases, artifacts across all configured sources, and optional cluster modules."""
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
@@ -444,15 +461,130 @@ def software_list(
     else:
         console.print("[dim]No software aliases registered yet. Use 'cjobs software add'.[/dim]")
 
-    local_files = list_local_artifacts(prof)
-    local_table = Table(title=f"Local Artifacts in {prof.software_store.local_dir}")
+    listings = list_source_artifacts(prof)
+    local_table = Table(title="Artifacts Across Configured Sources")
+    local_table.add_column("Source", style="cyan")
     local_table.add_column("Filename", style="bold")
     local_table.add_column("Kind")
     local_table.add_column("Path")
-    for item in local_files:
-        kind = "container" if item.suffix == ".sif" else "binary"
-        local_table.add_row(item.name, kind, str(item))
+    for item in listings:
+        src_label = f"{item.source_name} (ro)" if item.readonly else item.source_name
+        local_table.add_row(src_label, item.path.name, item.kind, str(item.path))
     console.print(local_table)
+
+    if modules or module_filter:
+        supported, mods = list_available_modules(filter_text=module_filter)
+        if not supported:
+            console.print(
+                "[yellow]Environment Modules (`module avail`) not available on this host.[/yellow]"
+            )
+        else:
+            mod_table = Table(
+                title=f"Cluster Modules (`module avail`{f', filter={module_filter}' if module_filter else ''})"
+            )
+            mod_table.add_column("Module", style="bold")
+            for mod in mods:
+                mod_table.add_row(mod)
+            console.print(mod_table)
+
+
+@software_app.command("modules")
+def software_modules(
+    filter_text: Annotated[
+        str | None,
+        typer.Argument(
+            help="Optional case-insensitive substring filter (e.g. 'orca', 'singularity')."
+        ),
+    ] = None,
+) -> None:
+    """List available cluster modules via `module avail`."""
+    supported, mods = list_available_modules(filter_text=filter_text)
+    if not supported:
+        err_console.print(
+            "[yellow]Environment Modules (`module avail`) not detected on this host.[/yellow]"
+        )
+        raise typer.Exit(code=1)
+
+    title = f"Available Modules ({len(mods)})"
+    if filter_text:
+        title += f" — filter: {filter_text}"
+    table = Table(title=title)
+    table.add_column("Module", style="bold")
+    for mod in mods:
+        table.add_row(mod)
+    console.print(table)
+
+
+@source_app.command("list")
+def source_list(
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """List configured software sources in priority order."""
+    try:
+        cfg = load_config(config_path)
+        active_name, prof = cfg.get_profile(profile)
+    except (ConfigError, KeyError) as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title=f"Software Sources (profile: {active_name})")
+    table.add_column("#", style="dim")
+    table.add_column("Name", style="bold")
+    table.add_column("Kind")
+    table.add_column("Path")
+    table.add_column("Remote")
+    table.add_column("Access")
+    for idx, src in enumerate(prof.software_store.resolved_sources(), start=1):
+        table.add_row(
+            str(idx),
+            src.name,
+            src.kind,
+            src.path,
+            src.remote or "-",
+            "read-only" if src.readonly else "read-write",
+        )
+    console.print(table)
+
+
+@source_app.command("add")
+def source_add(
+    name: Annotated[str, typer.Argument(help="Short source name (e.g. home, group, gdrive).")],
+    path: Annotated[
+        str,
+        typer.Argument(help="Persistent directory path (or local $HOME cache dir for rclone)."),
+    ],
+    remote: Annotated[
+        str | None,
+        typer.Option("--remote", "-r", help="Optional rclone remote (e.g. gdrive:containers)."),
+    ] = None,
+    readonly: Annotated[
+        bool,
+        typer.Option("--readonly", help="Mark as read-only (e.g. shared group directory)."),
+    ] = False,
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Add or update a software source on the active cluster profile."""
+    try:
+        cfg = load_config(config_path)
+        saved, src = add_software_source(
+            cfg,
+            profile_name=profile,
+            name=name,
+            path=path,
+            remote=remote,
+            readonly=readonly,
+            config_path=config_path,
+        )
+    except Exception as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    extra = f" (remote={src.remote})" if src.remote else (" (read-only)" if src.readonly else "")
+    console.print(
+        f"[green]Added source[/green] [cyan]{src.name}[/cyan] [{src.kind}] -> {src.path}{extra} ({saved})"
+    )
 
 
 @software_app.command("add")
@@ -493,24 +625,27 @@ def software_add(
 
 @software_app.command("sync")
 def software_sync(
+    source: Annotated[
+        str | None,
+        typer.Option("--source", "-s", help="Sync only this named rclone source (default: all)."),
+    ] = None,
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Preview rclone sync without copying.")
     ] = False,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """Sync containers/binaries from the configured rclone remote to $HOME on the login node."""
+    """Sync containers/binaries from configured rclone remote(s) to $HOME on the login node."""
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
-        sync_from_remote(prof, dry_run=dry_run)
+        synced = sync_from_remote(prof, source_name=source, dry_run=dry_run)
     except (ConfigError, KeyError, SoftwareError) as exc:
         err_console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from exc
     action = "Dry-run completed" if dry_run else "Sync completed"
-    console.print(
-        f"[green]{action}:[/green] {prof.software_store.rclone_remote} -> {prof.software_store.local_dir}"
-    )
+    for src, _ in synced:
+        console.print(f"[green]{action} ({src.name}):[/green] {src.remote} -> {src.path}")
 
 
 def _resolve_inputs(software: str, raw_inputs: list[Path] | None, work_dir: Path) -> list[Path]:

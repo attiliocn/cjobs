@@ -11,6 +11,8 @@ from .models import (
     ScratchTopology,
     SoftwareEntry,
     SoftwareKind,
+    SoftwareSource,
+    SoftwareSourceKind,
     SoftwareStoreConfig,
 )
 from .store import ConfigError, get_config_path, load_config, save_config
@@ -28,6 +30,8 @@ __all__ = [
     "ScratchTopology",
     "SoftwareEntry",
     "SoftwareKind",
+    "SoftwareSource",
+    "SoftwareSourceKind",
     "SoftwareStoreConfig",
     "get_config_path",
     "load_config",
