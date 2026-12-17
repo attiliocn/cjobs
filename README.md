@@ -1,4 +1,4 @@
-# cjobs (`v0.5.0`)
+# cjobs (`v0.6.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -64,9 +64,10 @@ cjobs software source list
 # Sync configured rclone remote(s) into persistent $HOME cache
 cjobs software sync
 
-# Register aliases and inspect artifacts across all sources + cluster `module avail`
-cjobs software add orca611 orca orca-611.sif --description "ORCA 6.1.1 container"
+# Register aliases and inspect artifacts (with .meta.toml sidecars) + cluster `module avail`
 cjobs software list --modules
+cjobs software list --software orca
+cjobs software info orca611
 cjobs software modules orca
 ```
 
