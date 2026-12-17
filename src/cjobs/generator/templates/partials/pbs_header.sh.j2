@@ -1,0 +1,14 @@
+# ============================================================================
+# 1. PBS PRO DIRECTIVES
+# ============================================================================
+#PBS -N {{ job_name }}
+#PBS -o {{ job_name }}.stdout
+#PBS -e {{ job_name }}.stderr
+#PBS -l select={{ nodes }}:ncpus={{ ntasks }}:mem={{ mem_gb }}gb
+#PBS -l walltime={{ walltime }}
+{% if partition -%}
+#PBS -q {{ partition }}
+{% endif -%}
+{% if mode == "array" -%}
+#PBS -J 1-{{ num_inputs }}:1
+{% endif -%}

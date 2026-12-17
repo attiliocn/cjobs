@@ -1,0 +1,630 @@
+"""Typer CLI entrypoint for cjobs."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from cjobs import __version__
+from cjobs.config import (
+    CheckStatus,
+    ConfigError,
+    get_config_path,
+    load_config,
+    run_doctor,
+    save_config,
+)
+from cjobs.config.models import SoftwareKind
+from cjobs.config.wizard import run_init_wizard
+from cjobs.generator import GenerationError, JobSpec, generate_jobs
+from cjobs.generator.builder import JobMode
+from cjobs.parsers.orca import OrcaParseError, natural_sort_key, validate_orca_batch
+from cjobs.schedulers import get_scheduler_backend
+from cjobs.software import (
+    SoftwareError,
+    get_recipe,
+    list_local_artifacts,
+    register_software,
+    resolve_artifact,
+    sync_from_remote,
+)
+
+app = typer.Typer(
+    name="cjobs",
+    help="HPC job generation and workflow suite for scientific computing.",
+    no_args_is_help=True,
+    rich_markup_mode="rich",
+)
+config_app = typer.Typer(help="Inspect and switch cjobs cluster profiles.", no_args_is_help=True)
+software_app = typer.Typer(
+    help="Manage containers and binaries in persistent $HOME storage.",
+    no_args_is_help=True,
+)
+app.add_typer(config_app, name="config")
+app.add_typer(software_app, name="software")
+
+console = Console()
+err_console = Console(stderr=True)
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        console.print(f"cjobs {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show cjobs version and exit.",
+        ),
+    ] = False,
+) -> None:
+    """cjobs HPC suite."""
+
+
+@app.command()
+def init(
+    profile: Annotated[
+        str, typer.Option("--profile", "-p", help="Cluster profile name.")
+    ] = "default",
+    non_interactive: Annotated[
+        bool,
+        typer.Option("--non-interactive", help="Use auto-detected defaults without prompting."),
+    ] = False,
+    config_path: Annotated[
+        Path | None,
+        typer.Option("--config", help="Override path to config.toml."),
+    ] = None,
+) -> None:
+    """Create or update a cjobs cluster profile interactively."""
+    try:
+        saved, cfg = run_init_wizard(
+            config_path=config_path,
+            profile_name=profile,
+            non_interactive=non_interactive,
+            console=console,
+        )
+    except Exception as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[green]Configuration saved:[/green] {saved} (active profile: [cyan]{cfg.active_profile}[/cyan])"
+    )
+    console.print("Run [bold]cjobs doctor[/bold] to validate your environment.")
+
+
+@app.command()
+def doctor(
+    profile: Annotated[
+        str | None, typer.Option("--profile", "-p", help="Cluster profile to validate.")
+    ] = None,
+    check_remote: Annotated[
+        bool,
+        typer.Option("--check-remote", help="Probe rclone remote connectivity if configured."),
+    ] = False,
+    config_path: Annotated[
+        Path | None,
+        typer.Option("--config", help="Override path to config.toml."),
+    ] = None,
+) -> None:
+    """Validate cjobs configuration and login-node environment."""
+    results = run_doctor(
+        config_path=config_path,
+        profile_name=profile,
+        check_remote=check_remote,
+    )
+    table = Table(title="cjobs doctor")
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Details")
+
+    has_fail = False
+    for res in results:
+        if res.status == CheckStatus.OK:
+            badge = "[green]OK[/green]"
+        elif res.status == CheckStatus.WARN:
+            badge = "[yellow]WARN[/yellow]"
+        else:
+            badge = "[red]FAIL[/red]"
+            has_fail = True
+        table.add_row(res.name, badge, res.detail)
+
+    console.print(table)
+    if has_fail:
+        raise typer.Exit(code=1)
+
+
+@config_app.command("path")
+def config_path_cmd(
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Show the resolved configuration file path."""
+    console.print(str(get_config_path(config_path)))
+
+
+@config_app.command("show")
+def config_show(
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Display the validated configuration and cluster profiles."""
+    try:
+        cfg = load_config(config_path)
+    except ConfigError as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title=f"Cluster Profiles (active: {cfg.active_profile})")
+    table.add_column("Profile", style="bold")
+    table.add_column("Scheduler")
+    table.add_column("Scratch")
+    table.add_column("Runtime")
+    table.add_column("Software Dir")
+    table.add_column("Multi-node")
+
+    for name, prof in sorted(cfg.profiles.items()):
+        marker = " *" if name == cfg.active_profile else ""
+        scratch_desc = f"{prof.scratch.base_dir} ({prof.scratch.topology}, direct={prof.scratch.direct_access})"
+        table.add_row(
+            f"{name}{marker}",
+            prof.scheduler,
+            scratch_desc,
+            prof.containers.runtime,
+            prof.software_store.local_dir,
+            "yes" if prof.multinode_supported else "no",
+        )
+    console.print(table)
+
+
+@config_app.command("use")
+def config_use(
+    profile: Annotated[str, typer.Argument(help="Profile name to set as active.")],
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Switch the active cluster profile."""
+    try:
+        cfg = load_config(config_path)
+        cfg.get_profile(profile)
+        updated = cfg.model_copy(update={"active_profile": profile})
+        saved = save_config(updated, config_path)
+    except (ConfigError, KeyError) as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Active profile set to[/green] [cyan]{profile}[/cyan] ({saved})")
+
+
+@software_app.command("list")
+def software_list(
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """List registered software aliases and local artifacts in $HOME."""
+    try:
+        cfg = load_config(config_path)
+        _, prof = cfg.get_profile(profile)
+    except (ConfigError, KeyError) as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if cfg.software:
+        reg_table = Table(title="Registered Software Aliases")
+        reg_table.add_column("Alias", style="bold")
+        reg_table.add_column("Software")
+        reg_table.add_column("Kind")
+        reg_table.add_column("Path")
+        reg_table.add_column("Description")
+        for alias, entry in sorted(cfg.software.items()):
+            reg_table.add_row(alias, entry.software, entry.kind, entry.path, entry.description)
+        console.print(reg_table)
+    else:
+        console.print("[dim]No software aliases registered yet. Use 'cjobs software add'.[/dim]")
+
+    local_files = list_local_artifacts(prof)
+    local_table = Table(title=f"Local Artifacts in {prof.software_store.local_dir}")
+    local_table.add_column("Filename", style="bold")
+    local_table.add_column("Kind")
+    local_table.add_column("Path")
+    for item in local_files:
+        kind = "container" if item.suffix == ".sif" else "binary"
+        local_table.add_row(item.name, kind, str(item))
+    console.print(local_table)
+
+
+@software_app.command("add")
+def software_add(
+    alias: Annotated[str, typer.Argument(help="Short alias (e.g. orca611, g16).")],
+    software: Annotated[str, typer.Argument(help="Recipe name: orca, gaussian, xtb, or crest.")],
+    path: Annotated[
+        str, typer.Argument(help="Filename in software_dir or absolute path in $HOME.")
+    ],
+    kind: Annotated[
+        SoftwareKind | None,
+        typer.Option(
+            "--kind", "-k", help="Artifact kind: container or binary (auto-detected if omitted)."
+        ),
+    ] = None,
+    description: Annotated[str, typer.Option("--description", "-d", help="Optional notes.")] = "",
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Register a container or binary alias in config.toml."""
+    try:
+        cfg = load_config(config_path)
+        saved, entry = register_software(
+            cfg,
+            alias=alias,
+            software=software,
+            path=path,
+            kind=kind,
+            description=description,
+            config_path=config_path,
+        )
+    except Exception as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"[green]Registered[/green] [cyan]{alias}[/cyan] -> {entry.software} ({entry.kind}): {entry.path} ({saved})"
+    )
+
+
+@software_app.command("sync")
+def software_sync(
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Preview rclone sync without copying.")
+    ] = False,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Sync containers/binaries from the configured rclone remote to $HOME on the login node."""
+    try:
+        cfg = load_config(config_path)
+        _, prof = cfg.get_profile(profile)
+        sync_from_remote(prof, dry_run=dry_run)
+    except (ConfigError, KeyError, SoftwareError) as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    action = "Dry-run completed" if dry_run else "Sync completed"
+    console.print(
+        f"[green]{action}:[/green] {prof.software_store.rclone_remote} -> {prof.software_store.local_dir}"
+    )
+
+
+def _resolve_inputs(software: str, raw_inputs: list[Path] | None, work_dir: Path) -> list[Path]:
+    if raw_inputs:
+        return [p if p.is_absolute() else work_dir / p for p in raw_inputs]
+    recipe = get_recipe(software)
+    discovered = [p for p in work_dir.glob(recipe.default_input_glob) if p.is_file()]
+    discovered.sort(key=lambda p: natural_sort_key(p.name))
+    return discovered
+
+
+def _run_gen_or_submit(
+    *,
+    do_submit: bool,
+    software: str,
+    inputs: list[Path] | None,
+    artifact: str,
+    mode: JobMode,
+    name: str | None,
+    cores: int | None,
+    mem_gb: int | None,
+    mem_surplus: float,
+    time_hours: float | None,
+    nodes: int,
+    partition: str | None,
+    flags: str,
+    standalone: bool,
+    send_files: list[str] | None,
+    use_input: bool,
+    use_reference: bool,
+    dry_run: bool,
+    profile: str | None,
+    config_path: Path | None,
+) -> None:
+    work_dir = Path.cwd()
+    try:
+        cfg = load_config(config_path)
+        active_name, prof = cfg.get_profile(profile)
+        recipe = get_recipe(software)
+        resolved_artifact = resolve_artifact(
+            cfg,
+            prof,
+            artifact,
+            expected_software=recipe.name,
+            require_exists=True,
+        )
+        input_paths = _resolve_inputs(recipe.name, inputs, work_dir)
+        if not input_paths:
+            raise GenerationError(
+                f"No input files found (pattern '{recipe.default_input_glob}') in {work_dir}."
+            )
+
+        # Auto-detect ORCA resources when cores or mem_gb are omitted
+        resolved_cores = cores
+        resolved_mem_gb = mem_gb
+        if recipe.name == "orca" and (resolved_cores is None or resolved_mem_gb is None):
+            batch_res = validate_orca_batch(input_paths, surplus_factor=mem_surplus)
+            for warn in batch_res.warnings:
+                err_console.print(f"[yellow]WARNING:[/yellow] {warn}")
+            if resolved_cores is None:
+                resolved_cores = batch_res.nprocs
+            if resolved_mem_gb is None:
+                resolved_mem_gb = batch_res.recommended_mem_gb
+
+        if resolved_cores is None:
+            raise GenerationError(
+                "Please specify --cores/-c (auto-detection is available for ORCA inputs)."
+            )
+        if resolved_mem_gb is None:
+            raise GenerationError(
+                "Please specify --mem-gb/-m (auto-detection is available for ORCA inputs)."
+            )
+
+        resolved_time = time_hours if time_hours is not None else prof.default_walltime_hours
+        resolved_name = name or (
+            input_paths[0].stem if len(input_paths) == 1 else f"{recipe.name}_batch"
+        )
+
+        extra_files: list[tuple[str, str]] = []
+        for fname in send_files or []:
+            extra_files.append((fname, ""))
+        if use_input:
+            extra_files.append(("${basename}.inp", f"{recipe.name}.inp"))
+        if use_reference:
+            extra_files.append(("${basename}.ref", "coord.ref"))
+
+        spec = JobSpec(
+            profile_name=active_name,
+            profile=prof,
+            artifact=resolved_artifact,
+            software=recipe.name,
+            mode=mode,
+            inputs=input_paths,
+            work_dir=work_dir,
+            job_name=resolved_name,
+            nodes=nodes,
+            ntasks=resolved_cores,
+            mem_gb=resolved_mem_gb,
+            walltime_hours=resolved_time,
+            partition=partition,
+            extra_flags=flags,
+            standalone=standalone,
+            additional_files=extra_files,
+        )
+        batch = generate_jobs(spec, write_files=not dry_run)
+    except (
+        ConfigError,
+        KeyError,
+        SoftwareError,
+        OrcaParseError,
+        GenerationError,
+        ValueError,
+    ) as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if dry_run:
+        console.print("[yellow]Dry-run mode:[/yellow] no files written and no jobs submitted.")
+        for script_path in batch.scripts:
+            console.print(f"  Would generate: [cyan]{script_path.name}[/cyan]")
+        if batch.csv_file:
+            console.print(f"  Would generate: [cyan]{batch.csv_file.name}[/cyan]")
+        return
+
+    for script_path in batch.scripts:
+        console.print(f"[green]Generated:[/green] {script_path}")
+    if batch.csv_file:
+        console.print(f"[green]Generated:[/green] {batch.csv_file}")
+
+    if not do_submit:
+        return
+
+    backend = get_scheduler_backend(prof.scheduler)
+    if not shutil.which(backend.submit_cmd):
+        err_console.print(
+            f"[red]ERROR:[/red] Scheduler command '{backend.submit_cmd}' not found in PATH. "
+            "Scripts were generated; submit them on the cluster login node."
+        )
+        raise typer.Exit(code=1)
+
+    resolved_partition = partition if partition is not None else prof.default_partition
+    for script_path in batch.scripts:
+        cmd = backend.build_submit_args(str(script_path), partition=resolved_partition)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            err_console.print(
+                f"[red]ERROR submitting {script_path.name}:[/red] {proc.stderr.strip()}"
+            )
+            raise typer.Exit(code=proc.returncode)
+        console.print(f"[green]Submitted ({backend.submit_cmd}):[/green] {proc.stdout.strip()}")
+
+
+@app.command("gen")
+def gen_cmd(
+    software: Annotated[
+        str, typer.Argument(help="Software recipe: orca, gaussian, xtb, or crest.")
+    ],
+    inputs: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Input files (auto-discovers matching files in CWD if omitted)."),
+    ] = None,
+    artifact: Annotated[
+        str,
+        typer.Option(
+            "--artifact", "-a", help="Registered software alias, filename in software_dir, or path."
+        ),
+    ] = ...,
+    mode: Annotated[
+        JobMode, typer.Option("--mode", help="Job mode: single, array, or massive.")
+    ] = "array",
+    name: Annotated[
+        str | None,
+        typer.Option("--name", "-n", help="Job name (defaults to input stem or batch name)."),
+    ] = None,
+    cores: Annotated[
+        int | None, typer.Option("--cores", "-c", help="CPU cores / ntasks (auto-parsed for ORCA).")
+    ] = None,
+    mem_gb: Annotated[
+        int | None, typer.Option("--mem-gb", "-m", help="Total RAM in GB (auto-sized for ORCA).")
+    ] = None,
+    mem_surplus: Annotated[
+        float,
+        typer.Option(
+            "--mem-surplus",
+            help="ORCA RAM multiplier above nprocs * %maxcore (default 2.0 = 100% surplus).",
+        ),
+    ] = 2.0,
+    time_hours: Annotated[
+        float | None, typer.Option("--time", "-t", help="Walltime in hours.")
+    ] = None,
+    nodes: Annotated[int, typer.Option("--nodes", help="Number of compute nodes.")] = 1,
+    partition: Annotated[
+        str | None, typer.Option("--partition", help="Slurm partition or PBS queue.")
+    ] = None,
+    flags: Annotated[
+        str, typer.Option("--flags", "-f", help="Extra CLI flags for xtb/crest.")
+    ] = "",
+    standalone: Annotated[
+        bool, typer.Option("--standalone", help="CREST standalone argument order.")
+    ] = False,
+    send_files: Annotated[
+        list[str] | None, typer.Option("--send-files", help="Additional files to stage.")
+    ] = None,
+    use_input: Annotated[
+        bool,
+        typer.Option("--use-input", help="Stage <basename>.inp as <software>.inp (xtb/crest)."),
+    ] = False,
+    use_reference: Annotated[
+        bool, typer.Option("--use-reference", help="Stage <basename>.ref as coord.ref (crest).")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Validate without writing files.")
+    ] = False,
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[
+        Path | None, typer.Option("--config", help="Override path to config.toml.")
+    ] = None,
+) -> None:
+    """Generate scheduler job script(s) without submitting."""
+    _run_gen_or_submit(
+        do_submit=False,
+        software=software,
+        inputs=inputs,
+        artifact=artifact,
+        mode=mode,
+        name=name,
+        cores=cores,
+        mem_gb=mem_gb,
+        mem_surplus=mem_surplus,
+        time_hours=time_hours,
+        nodes=nodes,
+        partition=partition,
+        flags=flags,
+        standalone=standalone,
+        send_files=send_files,
+        use_input=use_input,
+        use_reference=use_reference,
+        dry_run=dry_run,
+        profile=profile,
+        config_path=config_path,
+    )
+
+
+@app.command("submit")
+def submit_cmd(
+    software: Annotated[
+        str, typer.Argument(help="Software recipe: orca, gaussian, xtb, or crest.")
+    ],
+    inputs: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Input files (auto-discovers matching files in CWD if omitted)."),
+    ] = None,
+    artifact: Annotated[
+        str,
+        typer.Option(
+            "--artifact", "-a", help="Registered software alias, filename in software_dir, or path."
+        ),
+    ] = ...,
+    mode: Annotated[
+        JobMode, typer.Option("--mode", help="Job mode: single, array, or massive.")
+    ] = "array",
+    name: Annotated[str | None, typer.Option("--name", "-n", help="Job name.")] = None,
+    cores: Annotated[
+        int | None, typer.Option("--cores", "-c", help="CPU cores / ntasks (auto-parsed for ORCA).")
+    ] = None,
+    mem_gb: Annotated[
+        int | None, typer.Option("--mem-gb", "-m", help="Total RAM in GB (auto-sized for ORCA).")
+    ] = None,
+    mem_surplus: Annotated[
+        float,
+        typer.Option(
+            "--mem-surplus",
+            help="ORCA RAM multiplier above nprocs * %maxcore (default 2.0 = 100% surplus).",
+        ),
+    ] = 2.0,
+    time_hours: Annotated[
+        float | None, typer.Option("--time", "-t", help="Walltime in hours.")
+    ] = None,
+    nodes: Annotated[int, typer.Option("--nodes", help="Number of compute nodes.")] = 1,
+    partition: Annotated[
+        str | None, typer.Option("--partition", help="Slurm partition or PBS queue.")
+    ] = None,
+    flags: Annotated[
+        str, typer.Option("--flags", "-f", help="Extra CLI flags for xtb/crest.")
+    ] = "",
+    standalone: Annotated[
+        bool, typer.Option("--standalone", help="CREST standalone argument order.")
+    ] = False,
+    send_files: Annotated[
+        list[str] | None, typer.Option("--send-files", help="Additional files to stage.")
+    ] = None,
+    use_input: Annotated[
+        bool,
+        typer.Option("--use-input", help="Stage <basename>.inp as <software>.inp (xtb/crest)."),
+    ] = False,
+    use_reference: Annotated[
+        bool, typer.Option("--use-reference", help="Stage <basename>.ref as coord.ref (crest).")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Validate without writing or submitting.")
+    ] = False,
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[
+        Path | None, typer.Option("--config", help="Override path to config.toml.")
+    ] = None,
+) -> None:
+    """Generate job script(s) and submit them to the configured scheduler."""
+    _run_gen_or_submit(
+        do_submit=True,
+        software=software,
+        inputs=inputs,
+        artifact=artifact,
+        mode=mode,
+        name=name,
+        cores=cores,
+        mem_gb=mem_gb,
+        mem_surplus=mem_surplus,
+        time_hours=time_hours,
+        nodes=nodes,
+        partition=partition,
+        flags=flags,
+        standalone=standalone,
+        send_files=send_files,
+        use_input=use_input,
+        use_reference=use_reference,
+        dry_run=dry_run,
+        profile=profile,
+        config_path=config_path,
+    )

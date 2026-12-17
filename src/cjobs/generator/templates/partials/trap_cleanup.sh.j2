@@ -1,0 +1,138 @@
+# ============================================================================
+# 2. FUNCTIONS
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# shutdown_process
+# Gracefully stop the running calculation process (SIGTERM -> grace -> SIGKILL)
+# before archiving so outputs are not modified mid-archive and temporaries are
+# not recreated after cleanup.
+# ----------------------------------------------------------------------------
+shutdown_process() {
+    [[ -n "$job_pid" ]] || return 0
+    kill -0 "$job_pid" 2>/dev/null || return 0
+
+    local grace="${CJOBS_SHUTDOWN_GRACE:-30}"
+    local i
+    echo "LOG: Stopping process $job_pid (termination signal received)."
+    kill -TERM "$job_pid" 2>/dev/null || true
+
+    for ((i = 0; i < grace; i++)); do
+        kill -0 "$job_pid" 2>/dev/null || break
+        sleep 1
+    done
+
+    if kill -0 "$job_pid" 2>/dev/null; then
+        echo "LOG: Process $job_pid still alive after ${grace}s; sending SIGKILL." >&2
+        kill -KILL "$job_pid" 2>/dev/null || true
+        sleep 1
+    else
+        echo "LOG: Process $job_pid stopped cleanly."
+    fi
+
+    wait "$job_pid" 2>/dev/null || true
+    job_pid=""
+    return 0
+}
+
+# ----------------------------------------------------------------------------
+# archive_current_job
+# Archive $jobDir into $localDir/<basename>_<job_id>[_failed].tar.gz.
+# On failure, strip large temporary files before compressing.
+# Returns 0 on success (tar status <= 1) and 1 on fatal archive error.
+# ----------------------------------------------------------------------------
+archive_current_job() {
+    if [[ -z "$basename" || "$basename" == */* || "$jobDir" != "$exeDir/$basename" || ! -d "$jobDir" ]]; then
+        echo "LOG: No valid job output directory to archive."
+        return 0
+    fi
+
+    local job_id="${{ '{' }}{{ job_id_var }}:-unknown}"
+    local archive
+    if [[ "$job_success" -eq 1 ]]; then
+        archive="$localDir/${basename}_${job_id}.tar.gz"
+    else
+        archive="$localDir/${basename}_${job_id}_failed.tar.gz"
+    fi
+
+{%- if failure_cleanup_globs %}
+    if [[ "$job_success" -ne 1 ]]; then
+        local tmp_files=()
+        while IFS= read -r -d '' f; do
+            tmp_files+=("$f")
+        done < <(find "$jobDir" -type f \( \
+{%- for pattern in failure_cleanup_globs %}
+            -name {{ pattern | shell_quote }}{{ " -o \\" if not loop.last else " \\" }}
+{%- endfor %}
+        \) -print0)
+
+        if [[ "${#tmp_files[@]}" -gt 0 ]]; then
+            local tmp_size
+            tmp_size="$(du -ch "${tmp_files[@]}" 2>/dev/null | tail -1 | cut -f1)"
+            echo "LOG: Removing temporary files before failure archiving (${tmp_size:-unknown}, ${#tmp_files[@]} files)."
+            rm -f "${tmp_files[@]}"
+        else
+            echo "LOG: No temporary files to remove before failure archiving."
+        fi
+    fi
+{%- endif %}
+
+    echo "LOG: Archiving job directory: $jobDir"
+    echo "LOG: Creating output archive: $archive"
+    mkdir -p "$localDir"
+
+    local tar_status=0
+    tar czf "$archive" --warning=no-file-changed -C "$exeDir" "$basename" || tar_status=$?
+    if [[ "$tar_status" -le 1 ]]; then
+        echo "LOG: Successfully archived outputs: $archive ($(du -h "$archive" | cut -f1))"
+        return 0
+    fi
+
+    echo "LOG: ERROR: failed to create archive (tar status $tar_status); keeping scratch: $exeDir" >&2
+    rm -f "$archive"
+    return 1
+}
+
+# ----------------------------------------------------------------------------
+# clean_job
+# Archive any active job directory and delete $exeDir (including staged binary
+# or container). Safe to call more than once (idempotent via cleanup_done).
+# ----------------------------------------------------------------------------
+clean_job() {
+    if [[ "$cleanup_done" -eq 1 ]]; then
+        return 0
+    fi
+    cleanup_done=1
+
+    echo "LOG: Cleanup started (job_success=$job_success, job_status=$job_status)."
+    shutdown_process
+
+    if [[ ! -d "$exeDir" ]]; then
+        echo "LOG: Scratch directory does not exist."
+        echo "LOG: Cleanup finished."
+        return 0
+    fi
+
+    if ! archive_current_job; then
+        echo "LOG: Preserving scratch directory for inspection: $exeDir" >&2
+        exit 1
+    fi
+
+    echo "LOG: Removing scratch directory (including staged software): $exeDir"
+    rm -rf "$exeDir"
+    echo "LOG: Scratch directory removed."
+    echo "LOG: Cleanup finished."
+}
+
+{% if mode in ("array", "massive") %}
+# ----------------------------------------------------------------------------
+# get_csv_element
+# Return column $3 from 1-based row $2 of a headerless CSV file.
+# ----------------------------------------------------------------------------
+get_csv_element() {
+    local csv_file="$1"
+    local row="$2"
+    local column="$3"
+    sed "${row}q;d" "$csv_file" | awk -F ',' -v col="$column" '{print $col}'
+}
+{% endif %}

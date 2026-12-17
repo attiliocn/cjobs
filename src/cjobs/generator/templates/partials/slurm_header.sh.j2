@@ -1,0 +1,20 @@
+# ============================================================================
+# 1. SLURM DIRECTIVES
+# ============================================================================
+#SBATCH --job-name={{ job_name }}
+{% if mode == "array" -%}
+#SBATCH --output=slurm-%A_%a.stdout
+{% else -%}
+#SBATCH --output=slurm-%j.stdout
+{% endif -%}
+#SBATCH --nodes={{ nodes }}
+#SBATCH --ntasks={{ ntasks }}
+#SBATCH --mem={{ mem_gb }}G
+#SBATCH --time={{ walltime }}
+{% if partition -%}
+#SBATCH --partition={{ partition }}
+{% endif -%}
+{% if mode == "array" -%}
+#SBATCH --array=1-{{ num_inputs }}
+{% endif -%}
+#SBATCH --signal=B:TERM@60

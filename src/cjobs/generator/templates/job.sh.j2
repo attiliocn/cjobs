@@ -1,0 +1,231 @@
+#!/bin/bash
+
+{% include header_template %}
+
+{% include "partials/trap_cleanup.sh.j2" %}
+
+# ============================================================================
+# 3. RUNTIME STATE AND SIGNAL HANDLING
+# ============================================================================
+job_success=0
+job_status=1
+cleanup_done=0
+job_pid=""
+jobDir=""
+basename=""
+submit_dir="${{ '{' }}{{ submit_dir_var }}:-$PWD}"
+{% if scheduler == "slurm" -%}
+{% if mode == "array" -%}
+slurm_output="$submit_dir/slurm-${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-unknown}}_${SLURM_ARRAY_TASK_ID:-0}.stdout"
+{% else -%}
+slurm_output="$submit_dir/slurm-${SLURM_JOB_ID:-unknown}.stdout"
+{% endif -%}
+{% endif -%}
+
+trap clean_job EXIT
+trap 'job_success=0; job_status=1; clean_job; exit 1' HUP INT TERM
+
+{% include "partials/context_log.sh.j2" %}
+
+# ============================================================================
+# 5. PATHS AND FAIL-FAST CHECKS
+# ============================================================================
+localDir={{ local_dir | shell_quote }}
+job_id_resolved="${{ '{' }}{{ job_id_var }}:-local_$$}"
+exeDir="{{ scratch_base_dir }}/{{ scratch_jobs_subdir }}/${job_id_resolved}"
+artifactSrc={{ artifact_path | shell_quote }}
+artifactName="$(basename "$artifactSrc")"
+stagedArtifact="$exeDir/$artifactName"
+{% if csv_filename -%}
+csvFile={{ csv_filename | shell_quote }}
+{% endif -%}
+
+echo "LOG: localDir: $localDir"
+echo "LOG: exeDir: $exeDir"
+echo "LOG: Software artifact (persistent): $artifactSrc"
+
+if [[ ! -d "$localDir" ]]; then
+    echo "LOG: ERROR: localDir does not exist: $localDir" >&2
+    exit 1
+fi
+
+if [[ -n "${{ '{' }}{{ submit_dir_var }}:-}" && "$(realpath -m "$localDir")" != "$(realpath -m "${{ '{' }}{{ submit_dir_var }}:-}")" ]]; then
+    echo "LOG: ERROR: localDir ($localDir) does not match submit directory (${{ '{' }}{{ submit_dir_var }}:-})." >&2
+    exit 1
+fi
+
+if [[ ! -f "$artifactSrc" ]]; then
+    echo "LOG: ERROR: software artifact not found: $artifactSrc" >&2
+    exit 1
+fi
+
+{% if csv_filename -%}
+if [[ ! -f "$localDir/$csvFile" ]]; then
+    echo "LOG: ERROR: job list CSV not found: $localDir/$csvFile" >&2
+    exit 1
+fi
+{% endif -%}
+
+{% if module_load -%}
+# Load required cluster modules
+{% for mod in module_load -%}
+module load {{ mod | shell_quote }}
+{% endfor -%}
+{% endif -%}
+
+# ============================================================================
+# 6. STAGE SOFTWARE AND RUNNER IN SCRATCH
+# ============================================================================
+echo "LOG: Creating execution directory: $exeDir"
+mkdir -p "$exeDir" || { echo "LOG: ERROR: failed to create $exeDir." >&2; exit 1; }
+
+echo "LOG: Staging software artifact into scratch: $stagedArtifact"
+if ! cp "$artifactSrc" "$stagedArtifact"; then
+    echo "LOG: ERROR: failed to stage software artifact from $artifactSrc to $stagedArtifact." >&2
+    exit 1
+fi
+{% if artifact_kind == "binary" -%}
+chmod +x "$stagedArtifact"
+{% endif -%}
+
+{% if csv_filename -%}
+if ! cp "$localDir/$csvFile" "$exeDir/"; then
+    echo "LOG: ERROR: failed to copy $csvFile to $exeDir." >&2
+    exit 1
+fi
+{% endif -%}
+
+cd "$exeDir" || { echo "LOG: ERROR: failed to enter $exeDir." >&2; exit 1; }
+
+# ============================================================================
+# 7. EXECUTION ROUTINE
+# ============================================================================
+run_single_input() {
+    local job="$1"
+    job_success=0
+    job_status=1
+    job_pid=""
+
+    basename="${job%.*}"
+    if [[ -z "$job" || -z "$basename" || "$basename" == */* || ! -f "$localDir/$job" ]]; then
+        echo "LOG: ERROR: invalid or missing input '$job' in $localDir." >&2
+        return 1
+    fi
+
+    jobDir="$exeDir/$basename"
+    echo "LOG: Creating job directory: $jobDir"
+    mkdir -p "$jobDir" || { echo "LOG: ERROR: failed to create $jobDir." >&2; return 1; }
+
+    echo "LOG: Staging input: $job"
+    if ! cp "$localDir/$job" "$jobDir/"; then
+        echo "LOG: ERROR: failed to copy $job to $jobDir." >&2
+        return 1
+    fi
+{% for src_name, dst_name in additional_files %}
+    if [[ -f "$localDir/{{ src_name }}" ]]; then
+        cp "$localDir/{{ src_name }}" "$jobDir/{{ dst_name if dst_name else src_name }}"
+    else
+        echo "LOG: ERROR: additional file not found: $localDir/{{ src_name }}" >&2
+        return 1
+    fi
+{% endfor %}
+
+{% if scheduler == "slurm" and mode != "massive" -%}
+    local slurm_output_final="$localDir/${basename}_${job_id_resolved}.stdout"
+    if [[ -f "$slurm_output" ]]; then
+        mv "$slurm_output" "$slurm_output_final" 2>/dev/null && echo "LOG: Slurm output renamed: $slurm_output_final" || true
+    fi
+{% endif -%}
+
+    echo "LOG: Current job: $job (basename=$basename)"
+    echo "LOG: Running at: $jobDir"
+    echo "LOG: Staged software: $stagedArtifact"
+
+    cd "$jobDir" || return 1
+
+{% if needs_gauss_scrdir -%}
+    export GAUSS_SCRDIR="$jobDir/scr"
+    mkdir -p "$GAUSS_SCRDIR"
+{% endif -%}
+    export MKL_NUM_THREADS={{ num_threads }}
+    export OMP_NUM_THREADS={{ num_threads }}
+{% if omp_stacksize -%}
+    export OMP_STACKSIZE={{ omp_stacksize }}
+{% endif -%}
+    ulimit -s unlimited
+    echo "LOG: MKL_NUM_THREADS=$MKL_NUM_THREADS OMP_NUM_THREADS=$OMP_NUM_THREADS"
+
+    echo "LOG: Launching {{ software }} ({{ artifact_kind }})."
+    {{ launch_command }}
+    job_pid=$!
+    echo "LOG: Process started with PID $job_pid."
+
+    wait "$job_pid"
+    job_status=$?
+    job_pid=""
+    echo "LOG: Process finished with status $job_status."
+
+{% if needs_gauss_scrdir -%}
+    rm -rf "$GAUSS_SCRDIR"
+{% endif -%}
+
+{% if success_marker and marker_file -%}
+    echo "LOG: Checking normal termination marker in {{ marker_file }}."
+    if [[ "$job_status" -eq 0 && -f "{{ marker_file }}" ]] && grep -q {{ success_marker | shell_quote }} "{{ marker_file }}"; then
+        job_success=1
+        echo "LOG: {{ software }} terminated normally."
+    else
+        job_success=0
+        [[ "$job_status" -eq 0 ]] && job_status=1
+        echo "LOG: {{ software }} did not terminate normally (status=$job_status)."
+    fi
+{% else -%}
+    if [[ "$job_status" -eq 0 ]]; then
+        job_success=1
+    else
+        job_success=0
+    fi
+{% endif -%}
+
+    cd "$exeDir" || return 1
+    if [[ "$job_success" -eq 1 ]]; then
+        return 0
+    fi
+    return 1
+}
+
+{% if mode == "single" -%}
+run_single_input {{ single_input | shell_quote }}
+overall_status=$?
+{% elif mode == "array" -%}
+selected_input="$(get_csv_element "$csvFile" "${{ '{' }}{{ array_task_var }}:-1}" 2)"
+echo "LOG: Selected array input: $selected_input"
+run_single_input "$selected_input"
+overall_status=$?
+{% elif mode == "massive" -%}
+overall_status=0
+num_jobs={{ num_inputs }}
+for ((row_idx = 1; row_idx <= num_jobs; row_idx++)); do
+    selected_input="$(get_csv_element "$csvFile" "$row_idx" 2)"
+    echo "LOG: [Massive $row_idx/$num_jobs] Selected input: $selected_input"
+    if ! run_single_input "$selected_input"; then
+        overall_status=1
+    fi
+    if ! archive_current_job; then
+        overall_status=1
+        exit 1
+    fi
+    rm -rf "$jobDir"
+    jobDir=""
+    basename=""
+done
+{% endif -%}
+
+echo "LOG: End time: $(date '+%Y-%m-%d %H:%M:%S %Z')"
+if [[ "$overall_status" -eq 0 ]]; then
+    echo "LOG: Job completed successfully."
+    exit 0
+fi
+
+echo "LOG: Job did not complete normally."
+exit 1
