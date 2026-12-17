@@ -1,4 +1,4 @@
-# cjobs (`v0.6.0`)
+# cjobs (`v0.7.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -25,6 +25,13 @@ uv tool install git+https://github.com/attiliocn/cjobs.git@refactor
 
 # Or once published to PyPI
 uv tool install cjobs
+```
+
+Updating (compares the installed version with the remote repository and reinstalls through `uv`):
+
+```bash
+cj update --check   # only report whether a newer version exists
+cj update           # install it (same as: cj --update)
 ```
 
 For local development:
