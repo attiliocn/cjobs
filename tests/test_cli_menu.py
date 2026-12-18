@@ -90,7 +90,6 @@ def test_commands_requiring_args_show_help_when_called_empty(args: list[str]) ->
         ["software", "--help"],
         ["profiles", "--help"],
         ["software", "add", "--help"],
-        ["software", "sources", "--help"],
     ],
 )
 def test_subcommand_panels_render_commands_before_options(args: list[str]) -> None:

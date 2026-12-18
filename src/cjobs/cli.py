@@ -25,7 +25,6 @@ from cjobs.cli_help import (
     CommandsFirstGroup,
     SoftwareAddGroup,
     SoftwareGroup,
-    SoftwareSourcesGroup,
 )
 from cjobs.config import (
     CheckStatus,
@@ -99,13 +98,7 @@ software_add_app = typer.Typer(
     no_args_is_help=True,
     cls=SoftwareAddGroup,
 )
-software_sources_app = typer.Typer(
-    help="Manage ordered software sources ($HOME, shared group folders, rclone remotes).",
-    no_args_is_help=True,
-    cls=SoftwareSourcesGroup,
-)
 software_app.add_typer(software_add_app, name="add")
-software_app.add_typer(software_sources_app, name="sources")
 app.add_typer(profiles_app, name="profiles", rich_help_panel=PANEL_CONFIG)
 app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
 
@@ -578,7 +571,7 @@ def software_list(
     target: Annotated[
         str | None,
         typer.Argument(
-            help="Artifact target (alias, metadata id, filename, or path), or 'modules' to list cluster modules."
+            help="Artifact target (alias, metadata id, filename, or path), or 'modules'/'sources'."
         ),
     ] = None,
     module_filter: Annotated[
@@ -599,9 +592,9 @@ def software_list(
     """List aliases/artifacts across sources, or show details for a target.
 
     With no target, lists registered aliases and every artifact across all sources;
-    `cj software list <target>` shows full metadata for one artifact; and
-    `cj software list modules` lists available cluster modules (optional filter
-    as the second argument).
+    `cj software list <target>` shows full metadata for one artifact;
+    `cj software list modules` lists available cluster modules (optional filter as
+    the second argument); and `cj software list sources` lists configured sources.
     """
     if target == "modules":
         supported, mods = list_available_modules(filter_text=module_filter)
@@ -618,6 +611,10 @@ def software_list(
         for mod in mods:
             table.add_row(mod)
         console.print(table)
+        return
+
+    if target == "sources":
+        _print_sources_list(profile, config_path)
         return
 
     if target is not None:
@@ -740,12 +737,11 @@ def _print_artifact_info(
         console.print(ttable)
 
 
-@software_sources_app.command("list")
-def software_sources_list(
-    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
-    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+def _print_sources_list(
+    profile: str | None,
+    config_path: Path | None,
 ) -> None:
-    """List configured software sources in priority order."""
+    """Print configured software sources in priority order."""
     try:
         cfg = load_config(config_path)
         active_name, prof = cfg.get_profile(profile)
@@ -848,8 +844,8 @@ def software_add_artifact(
     )
 
 
-@software_sources_app.command("sync")
-def software_sources_sync(
+@software_app.command("sync")
+def software_sync(
     source: Annotated[
         str | None,
         typer.Option("--source", "-s", help="Sync only this named rclone source (default: all)."),

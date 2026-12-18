@@ -165,7 +165,7 @@ def test_add_software_source_and_cli(tmp_path: Path) -> None:
     assert [s.name for s in sources] == ["default", "group"]
     assert sources[1].readonly is True
 
-    res = runner.invoke(app, ["software", "sources", "list", "--config", str(cfg_file)])
+    res = runner.invoke(app, ["software", "list", "sources", "--config", str(cfg_file)])
     assert res.exit_code == 0, res.output
     assert "group" in res.output
     assert "read-only" in res.output
@@ -276,7 +276,7 @@ def test_cli_software_add_source_and_artifact(tmp_path: Path) -> None:
     assert load_config(cfg_file).software["orca611"].software == "orca"
 
 
-def test_cli_software_sources_sync(monkeypatch, tmp_path: Path) -> None:
+def test_cli_software_sync(monkeypatch, tmp_path: Path) -> None:
     cfg_file = tmp_path / "config.toml"
     source = SoftwareSource(
         name="nas",
@@ -298,7 +298,7 @@ def test_cli_software_sources_sync(monkeypatch, tmp_path: Path) -> None:
         "cjobs.cli.sync_from_remote",
         lambda prof, source_name=None, dry_run=False: [(source, None)],
     )
-    res = runner.invoke(app, ["software", "sources", "sync", "--config", str(cfg_file)])
+    res = runner.invoke(app, ["software", "sync", "--config", str(cfg_file)])
     assert res.exit_code == 0, res.output
     assert "Sync completed (nas)" in res.output
 

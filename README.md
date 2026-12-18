@@ -79,10 +79,10 @@ cjobs profiles show
 cjobs software add source home ~/software
 cjobs software add source group /groups/lab/containers --readonly
 cjobs software add source gdrive ~/cjobs-software/gdrive --remote sintcatmol:containers
-cjobs software sources list
+cjobs software list sources
 
 # Sync configured rclone remote(s) into persistent $HOME cache
-cjobs software sources sync
+cjobs software sync
 
 # Register aliases and inspect artifacts (with .meta.toml sidecars) + cluster `module avail`
 cjobs software add artifact orca611 orca orca-6.1.1.sif --description "ORCA 6.1.1"
