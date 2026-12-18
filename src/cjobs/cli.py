@@ -23,6 +23,9 @@ from cjobs.cli_help import (
     PANEL_EXECUTION,
     CjobsMainGroup,
     CommandsFirstGroup,
+    SoftwareAddGroup,
+    SoftwareGroup,
+    SoftwareSourcesGroup,
 )
 from cjobs.config import (
     CheckStatus,
@@ -87,16 +90,22 @@ profiles_app = typer.Typer(
     cls=CommandsFirstGroup,
 )
 software_app = typer.Typer(
-    help="Manage containers, binaries, multi-source paths, and cluster modules.",
+    help="Manage containers, binaries, sources, and cluster modules.",
     no_args_is_help=True,
-    cls=CommandsFirstGroup,
+    cls=SoftwareGroup,
 )
-source_app = typer.Typer(
+software_add_app = typer.Typer(
+    help="Register software artifacts or sources.",
+    no_args_is_help=True,
+    cls=SoftwareAddGroup,
+)
+software_sources_app = typer.Typer(
     help="Manage ordered software sources ($HOME, shared group folders, rclone remotes).",
     no_args_is_help=True,
-    cls=CommandsFirstGroup,
+    cls=SoftwareSourcesGroup,
 )
-software_app.add_typer(source_app, name="source")
+software_app.add_typer(software_add_app, name="add")
+software_app.add_typer(software_sources_app, name="sources")
 app.add_typer(profiles_app, name="profiles", rich_help_panel=PANEL_CONFIG)
 app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
 
@@ -566,30 +575,55 @@ def profiles_nuke(
 
 @software_app.command("list")
 def software_list(
-    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    target: Annotated[
+        str | None,
+        typer.Argument(
+            help="Artifact target (alias, metadata id, filename, or path), or 'modules' to list cluster modules."
+        ),
+    ] = None,
+    module_filter: Annotated[
+        str | None,
+        typer.Argument(
+            help="With 'modules': optional case-insensitive substring filter."
+        ),
+    ] = None,
     software: Annotated[
         str | None,
         typer.Option(
             "--software", help="Filter artifacts containing this tool in metadata (e.g. orca)."
         ),
     ] = None,
-    modules: Annotated[
-        bool,
-        typer.Option(
-            "--modules", "-m", help="Also list available cluster modules (`module avail`)."
-        ),
-    ] = False,
-    module_filter: Annotated[
-        str | None,
-        typer.Option("--filter", "-f", help="Optional case-insensitive filter for module names."),
-    ] = None,
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """List registered aliases, artifacts with metadata across all sources, and optional cluster modules.
+    """List aliases/artifacts across sources, or show details for a target.
 
-    Without --software, lists every artifact across all sources; --modules additionally lists
-    the cluster modules (`module avail`).
+    With no target, lists registered aliases and every artifact across all sources;
+    `cj software list <target>` shows full metadata for one artifact; and
+    `cj software list modules` lists available cluster modules (optional filter
+    as the second argument).
     """
+    if target == "modules":
+        supported, mods = list_available_modules(filter_text=module_filter)
+        if not supported:
+            err_console.print(
+                "[yellow]Environment Modules (`module avail`) not detected on this host.[/yellow]"
+            )
+            raise typer.Exit(code=1)
+        title = f"Available Modules ({len(mods)})"
+        if module_filter:
+            title += f" — filter: {module_filter}"
+        table = Table(title=title, box=box.SQUARE)
+        table.add_column("Module", style="bold")
+        for mod in mods:
+            table.add_row(mod)
+        console.print(table)
+        return
+
+    if target is not None:
+        _print_artifact_info(target, profile, config_path)
+        return
+
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
@@ -616,7 +650,9 @@ def software_list(
             )
         console.print(reg_table)
     else:
-        console.print("[dim]No software aliases registered yet. Use 'cjobs software add'.[/dim]")
+        console.print(
+            "[dim]No software aliases registered yet. Use 'cjobs software add artifact'.[/dim]"
+        )
 
     listings = list_source_artifacts(prof)
     if software:
@@ -654,33 +690,13 @@ def software_list(
         )
     console.print(local_table)
 
-    if modules or module_filter:
-        supported, mods = list_available_modules(filter_text=module_filter)
-        if not supported:
-            console.print(
-                "[yellow]Environment Modules (`module avail`) not available on this host.[/yellow]"
-            )
-        else:
-            mod_table = Table(
-                title=f"Cluster Modules (`module avail`{f', filter={module_filter}' if module_filter else ''})",
-                box=box.SQUARE,
-            )
-            mod_table.add_column("Module", style="bold")
-            for mod in mods:
-                mod_table.add_row(mod)
-            console.print(mod_table)
 
-
-@software_app.command("info", no_args_is_help=True)
-def software_info(
-    target: Annotated[
-        str,
-        typer.Argument(help="Metadata ID (e.g. orca611), alias, filename, or path."),
-    ],
-    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
-    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+def _print_artifact_info(
+    target: str,
+    profile: str | None,
+    config_path: Path | None,
 ) -> None:
-    """Show full metadata and invocation details for a container or binary."""
+    """Print full metadata and invocation details for a container or binary."""
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
@@ -724,35 +740,8 @@ def software_info(
         console.print(ttable)
 
 
-@software_app.command("modules")
-def software_modules(
-    filter_text: Annotated[
-        str | None,
-        typer.Argument(
-            help="Optional case-insensitive substring filter (e.g. 'orca', 'singularity')."
-        ),
-    ] = None,
-) -> None:
-    """List available cluster modules via `module avail`."""
-    supported, mods = list_available_modules(filter_text=filter_text)
-    if not supported:
-        err_console.print(
-            "[yellow]Environment Modules (`module avail`) not detected on this host.[/yellow]"
-        )
-        raise typer.Exit(code=1)
-
-    title = f"Available Modules ({len(mods)})"
-    if filter_text:
-        title += f" — filter: {filter_text}"
-    table = Table(title=title, box=box.SQUARE)
-    table.add_column("Module", style="bold")
-    for mod in mods:
-        table.add_row(mod)
-    console.print(table)
-
-
-@source_app.command("list")
-def source_list(
+@software_sources_app.command("list")
+def software_sources_list(
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
@@ -783,8 +772,8 @@ def source_list(
     console.print(table)
 
 
-@source_app.command("add", no_args_is_help=True)
-def source_add(
+@software_add_app.command("source", no_args_is_help=True)
+def software_add_source(
     name: Annotated[str, typer.Argument(help="Short source name (e.g. home, group, gdrive).")],
     path: Annotated[
         str,
@@ -823,8 +812,8 @@ def source_add(
     )
 
 
-@software_app.command("add", no_args_is_help=True)
-def software_add(
+@software_add_app.command("artifact", no_args_is_help=True)
+def software_add_artifact(
     alias: Annotated[str, typer.Argument(help="Short alias (e.g. orca611, g16).")],
     software: Annotated[str, typer.Argument(help="Recipe name: orca, gaussian, xtb, or crest.")],
     path: Annotated[
@@ -859,8 +848,8 @@ def software_add(
     )
 
 
-@software_app.command("sync")
-def software_sync(
+@software_sources_app.command("sync")
+def software_sources_sync(
     source: Annotated[
         str | None,
         typer.Option("--source", "-s", help="Sync only this named rclone source (default: all)."),

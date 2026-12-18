@@ -165,7 +165,7 @@ def test_add_software_source_and_cli(tmp_path: Path) -> None:
     assert [s.name for s in sources] == ["default", "group"]
     assert sources[1].readonly is True
 
-    res = runner.invoke(app, ["software", "source", "list", "--config", str(cfg_file)])
+    res = runner.invoke(app, ["software", "sources", "list", "--config", str(cfg_file)])
     assert res.exit_code == 0, res.output
     assert "group" in res.output
     assert "read-only" in res.output
@@ -201,10 +201,106 @@ def test_cli_software_modules(monkeypatch) -> None:
         "cjobs.cli.list_available_modules",
         lambda filter_text=None: (True, ["orca/6.1.1", "singularity/3.11"]),
     )
-    res = runner.invoke(app, ["software", "modules"])
+    res = runner.invoke(app, ["software", "list", "modules"])
     assert res.exit_code == 0, res.output
     assert "orca/6.1.1" in res.output
     assert "singularity/3.11" in res.output
+
+
+def test_cli_software_list_modules_with_filter(monkeypatch) -> None:
+    seen: list[str | None] = []
+
+    def _fake(filter_text=None):
+        seen.append(filter_text)
+        return True, ["orca/6.1.1"]
+
+    monkeypatch.setattr("cjobs.cli.list_available_modules", _fake)
+    res = runner.invoke(app, ["software", "list", "modules", "orca"])
+    assert res.exit_code == 0, res.output
+    assert seen == ["orca"]
+    assert "orca/6.1.1" in res.output
+
+
+def test_cli_software_add_source_and_artifact(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    sw_dir = tmp_path / "softwares"
+    sw_dir.mkdir()
+    group_dir = tmp_path / "group"
+    group_dir.mkdir()
+    save_config(
+        CjobsConfig(
+            profiles={
+                "default": ClusterProfile(
+                    software_store=SoftwareStoreConfig(local_dir=str(sw_dir))
+                )
+            }
+        ),
+        cfg_file,
+    )
+
+    res_src = runner.invoke(
+        app,
+        [
+            "software",
+            "add",
+            "source",
+            "group",
+            str(group_dir),
+            "--readonly",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert res_src.exit_code == 0, res_src.output
+    assert "Added source" in res_src.output
+    reloaded = load_config(cfg_file)
+    sources = reloaded.profiles["default"].software_store.resolved_sources()
+    assert any(s.name == "group" and s.readonly for s in sources)
+
+    (sw_dir / "orca-6.1.1.sif").write_text("x")
+    res_art = runner.invoke(
+        app,
+        [
+            "software",
+            "add",
+            "artifact",
+            "orca611",
+            "orca",
+            "orca-6.1.1.sif",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert res_art.exit_code == 0, res_art.output
+    assert "Registered" in res_art.output
+    assert load_config(cfg_file).software["orca611"].software == "orca"
+
+
+def test_cli_software_sources_sync(monkeypatch, tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    source = SoftwareSource(
+        name="nas",
+        kind="rclone",
+        path=str(tmp_path / "cache"),
+        remote="nas:containers",
+    )
+    save_config(
+        CjobsConfig(
+            profiles={
+                "default": ClusterProfile(
+                    software_store=SoftwareStoreConfig(sources=[source])
+                )
+            }
+        ),
+        cfg_file,
+    )
+    monkeypatch.setattr(
+        "cjobs.cli.sync_from_remote",
+        lambda prof, source_name=None, dry_run=False: [(source, None)],
+    )
+    res = runner.invoke(app, ["software", "sources", "sync", "--config", str(cfg_file)])
+    assert res.exit_code == 0, res.output
+    assert "Sync completed (nas)" in res.output
 
 
 def test_sidecar_metadata_id_resolution_tiebreaking_and_exec_mode(
@@ -278,7 +374,7 @@ def test_sidecar_metadata_id_resolution_tiebreaking_and_exec_mode(
     assert "orca 6.1.1" in res_list.output
     assert "xtb 6.7.1" in res_list.output
 
-    res_info = runner.invoke(app, ["software", "info", "orca611", "--config", str(cfg_file)])
+    res_info = runner.invoke(app, ["software", "list", "orca611", "--config", str(cfg_file)])
     assert res_info.exit_code == 0, res_info.output
     assert "openmpi 4.1.8" in res_info.output
     assert "otool_xtb" in res_info.output

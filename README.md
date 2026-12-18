@@ -76,19 +76,20 @@ cjobs profiles show
 
 ```bash
 # Add multiple persistent sources (personal $HOME, shared read-only group folder, rclone Drive)
-cjobs software source add home ~/software
-cjobs software source add group /groups/lab/containers --readonly
-cjobs software source add gdrive ~/cjobs-software/gdrive --remote sintcatmol:containers
-cjobs software source list
+cjobs software add source home ~/software
+cjobs software add source group /groups/lab/containers --readonly
+cjobs software add source gdrive ~/cjobs-software/gdrive --remote sintcatmol:containers
+cjobs software sources list
 
 # Sync configured rclone remote(s) into persistent $HOME cache
-cjobs software sync
+cjobs software sources sync
 
 # Register aliases and inspect artifacts (with .meta.toml sidecars) + cluster `module avail`
-cjobs software list --modules
+cjobs software add artifact orca611 orca orca-6.1.1.sif --description "ORCA 6.1.1"
+cjobs software list
+cjobs software list modules orca
 cjobs software list --software orca
-cjobs software info orca611
-cjobs software modules orca
+cjobs software list orca611
 ```
 
 ### 3. Ready-Made Sample Inputs

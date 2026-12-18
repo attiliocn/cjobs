@@ -65,6 +65,8 @@ MAIN_COMMAND_ORDER: tuple[str, ...] = (
     "update",
 )
 
+SOFTWARE_COMMAND_ORDER: tuple[str, ...] = ("list", "add", "sources")
+
 class CommandsFirstGroup(TyperGroup):
     """TyperGroup that renders command panels before option panels."""
 
@@ -97,6 +99,24 @@ class CjobsMainGroup(CommandsFirstGroup):
     """Top-level cjobs group: fixed command/panel ordering."""
 
     command_order = MAIN_COMMAND_ORDER
+
+
+class SoftwareGroup(CommandsFirstGroup):
+    """`cj software` group: list, add, sources in this order."""
+
+    command_order = SOFTWARE_COMMAND_ORDER
+
+
+class SoftwareAddGroup(CommandsFirstGroup):
+    """`cj software add` group: artifact, source in this order."""
+
+    command_order = ("artifact", "source")
+
+
+class SoftwareSourcesGroup(CommandsFirstGroup):
+    """`cj software sources` group: list, sync in this order."""
+
+    command_order = ("list", "sync")
 
 
 def _rich_format_help_commands_first(*, obj, ctx, markup_mode) -> None:

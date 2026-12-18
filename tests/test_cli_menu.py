@@ -73,9 +73,9 @@ def test_completion_options_in_addins_panel() -> None:
         ["gen"],
         ["submit"],
         ["profiles", "use"],
-        ["software", "info"],
         ["software", "add"],
-        ["software", "source", "add"],
+        ["software", "add", "artifact"],
+        ["software", "add", "source"],
     ],
 )
 def test_commands_requiring_args_show_help_when_called_empty(args: list[str]) -> None:
@@ -86,7 +86,12 @@ def test_commands_requiring_args_show_help_when_called_empty(args: list[str]) ->
 
 @pytest.mark.parametrize(
     "args",
-    [["software", "--help"], ["profiles", "--help"], ["software", "source", "--help"]],
+    [
+        ["software", "--help"],
+        ["profiles", "--help"],
+        ["software", "add", "--help"],
+        ["software", "sources", "--help"],
+    ],
 )
 def test_subcommand_panels_render_commands_before_options(args: list[str]) -> None:
     res = runner.invoke(app, args)
