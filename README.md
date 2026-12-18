@@ -53,6 +53,10 @@ For local development:
 uv sync
 uv run pytest
 uv run ruff check src tests
+
+# Optional local dev helper: exports CJOBS_CONFIG (debug.gitignored/testing/
+# config.toml) and defines `cjdev` as `uv run --project . cjobs`
+source scripts/dev-env.sh
 ```
 
 ## Quick Start
