@@ -1,4 +1,7 @@
-faleconosco@kabum.com.br# Byte-compiled / optimized / DLL files
+# Test directories and debug
+debug.gitignored/
+
+# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
