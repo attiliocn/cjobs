@@ -21,6 +21,7 @@ from cjobs.config import (
     run_doctor,
     save_config,
 )
+from cjobs.config.wizard import DetectedEnvironment, detect_environment, run_init_wizard
 
 
 def test_software_store_rejects_scratch_path() -> None:
@@ -136,6 +137,83 @@ def test_cli_config_nuke_uses_env_config_path(
     res = runner.invoke(app, ["config", "nuke", "--yes"])
     assert res.exit_code == 0, res.output
     assert not cfg_file.exists()
+
+
+def test_detect_environment_returns_none_when_tools_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("cjobs.config.wizard.shutil.which", lambda _name: None)
+    detected = detect_environment()
+    assert detected.scheduler is None
+    assert detected.container_runtime is None
+    assert detected.rclone_available is False
+    assert detected.partitions == []
+
+
+def test_detect_environment_slurm_and_apptainer(monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = {
+        "sbatch": "/usr/bin/sbatch",
+        "sinfo": "/usr/bin/sinfo",
+        "apptainer": "/usr/bin/apptainer",
+        "rclone": "/usr/bin/rclone",
+    }
+    monkeypatch.setattr("cjobs.config.wizard.shutil.which", lambda name: tools.get(name))
+
+    class _Proc:
+        returncode = 0
+        stdout = "cpu*\ngpu\n"
+
+    monkeypatch.setattr("cjobs.config.wizard.subprocess.run", lambda *a, **k: _Proc())
+    detected = detect_environment()
+    assert detected.scheduler == "slurm"
+    assert detected.container_runtime == "apptainer"
+    assert detected.rclone_available is True
+    assert detected.partitions == ["cpu", "gpu"]
+
+
+def test_detect_environment_pbs_and_singularity(monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = {"qsub": "/usr/bin/qsub", "singularity": "/usr/bin/singularity"}
+    monkeypatch.setattr("cjobs.config.wizard.shutil.which", lambda name: tools.get(name))
+    detected = detect_environment()
+    assert detected.scheduler == "pbs-pro"
+    assert detected.container_runtime == "singularity"
+    assert detected.rclone_available is False
+    assert detected.partitions == []
+
+
+def test_non_interactive_init_requires_detected_scheduler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "cjobs.config.wizard.detect_environment",
+        lambda: DetectedEnvironment(None, None, False, []),
+    )
+    cfg_file = tmp_path / "config.toml"
+    with pytest.raises(RuntimeError, match="No scheduler detected"):
+        run_init_wizard(config_path=cfg_file, non_interactive=True)
+    assert not cfg_file.exists()
+
+
+def test_non_interactive_init_uses_none_runtime_when_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "cjobs.config.wizard.detect_environment",
+        lambda: DetectedEnvironment("slurm", None, False, ["cpu"]),
+    )
+    monkeypatch.setattr(
+        "cjobs.config.wizard.SoftwareStoreConfig",
+        lambda: SoftwareStoreConfig(local_dir=str(tmp_path / "software")),
+    )
+    cfg_file = tmp_path / "config.toml"
+    saved, cfg = run_init_wizard(
+        config_path=cfg_file, non_interactive=True, profile_name="local"
+    )
+    assert saved == cfg_file
+    profile = cfg.profiles["local"]
+    assert profile.scheduler == "slurm"
+    assert profile.containers.runtime == "none"
+    assert profile.default_partition == "cpu"
 
 
 def test_cli_config_nuke_prompts_for_confirmation(tmp_path: Path) -> None:

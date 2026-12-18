@@ -24,27 +24,31 @@ from .store import get_config_path, load_config, save_config
 
 @dataclass(frozen=True)
 class DetectedEnvironment:
-    scheduler: SchedulerType
-    container_runtime: ContainerRuntime
+    scheduler: SchedulerType | None
+    container_runtime: ContainerRuntime | None
     rclone_available: bool
     partitions: list[str]
 
 
 def detect_environment() -> DetectedEnvironment:
-    """Probe the current login node for scheduler, container runtime, rclone, and partitions."""
+    """Probe the current login node for scheduler, container runtime, rclone, and partitions.
+
+    Returns ``None`` for a scheduler or container runtime that was not found in
+    PATH; never guesses a tool that is not installed.
+    """
     if shutil.which("sbatch"):
-        scheduler: SchedulerType = "slurm"
+        scheduler: SchedulerType | None = "slurm"
     elif shutil.which("qsub"):
         scheduler = "pbs-pro"
     else:
-        scheduler = "slurm"
+        scheduler = None
 
     if shutil.which("apptainer"):
-        runtime: ContainerRuntime = "apptainer"
+        runtime: ContainerRuntime | None = "apptainer"
     elif shutil.which("singularity"):
         runtime = "singularity"
     else:
-        runtime = "apptainer"
+        runtime = None
 
     rclone_available = shutil.which("rclone") is not None
     partitions: list[str] = []
@@ -92,29 +96,37 @@ def run_init_wizard(
             existing = None
 
     if non_interactive:
+        if detected.scheduler is None:
+            raise RuntimeError(
+                "No scheduler detected on this host (neither 'sbatch' nor 'qsub' found in PATH). "
+                "Run 'cjobs init' interactively to choose one."
+            )
         profile = ClusterProfile(
             scheduler=detected.scheduler,
             scratch=ScratchConfig(),
-            containers=ContainerConfig(runtime=detected.container_runtime),
+            containers=ContainerConfig(runtime=detected.container_runtime or "none"),
             software_store=SoftwareStoreConfig(),
             default_partition=detected.partitions[0] if detected.partitions else None,
         )
     else:
         out.print("[bold]cjobs configuration wizard[/bold]")
         out.print(
-            f"Detected login-node tools: scheduler=[cyan]{detected.scheduler}[/cyan], "
-            f"container=[cyan]{detected.container_runtime}[/cyan], "
+            f"Detected login-node tools: scheduler=[cyan]{detected.scheduler or 'not found'}[/cyan], "
+            f"container=[cyan]{detected.container_runtime or 'not found'}[/cyan], "
             f"rclone=[cyan]{'yes' if detected.rclone_available else 'no'}[/cyan]"
         )
         if detected.partitions:
             out.print(f"Detected Slurm partitions: [cyan]{', '.join(detected.partitions)}[/cyan]")
 
         profile_name = Prompt.ask("Cluster profile name", default=profile_name).strip() or "default"
-        scheduler = Prompt.ask(
-            "Scheduler",
-            choices=["slurm", "pbs-pro"],
-            default=detected.scheduler,
-        )
+        if detected.scheduler:
+            scheduler = Prompt.ask(
+                "Scheduler",
+                choices=["slurm", "pbs-pro"],
+                default=detected.scheduler,
+            )
+        else:
+            scheduler = Prompt.ask("Scheduler", choices=["slurm", "pbs-pro"])
         scratch_base = Prompt.ask(
             "Per-user scratch base directory on compute nodes",
             default="/scratch/$USER",
@@ -128,11 +140,17 @@ def run_init_wizard(
             "Is scratch directly accessible from the login node?",
             default=True,
         )
-        container_runtime = Prompt.ask(
-            "Container runtime on compute nodes",
-            choices=["apptainer", "singularity", "none"],
-            default=detected.container_runtime,
-        )
+        if detected.container_runtime:
+            container_runtime = Prompt.ask(
+                "Container runtime on compute nodes",
+                choices=["apptainer", "singularity", "none"],
+                default=detected.container_runtime,
+            )
+        else:
+            container_runtime = Prompt.ask(
+                "Container runtime on compute nodes",
+                choices=["apptainer", "singularity", "none"],
+            )
         modules_raw = Prompt.ask(
             "Environment modules to load before running jobs (comma-separated, blank for none)",
             default="",
