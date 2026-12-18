@@ -1,4 +1,4 @@
-# cjobs (`v0.15.0`)
+# cjobs (`v0.15.1`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
