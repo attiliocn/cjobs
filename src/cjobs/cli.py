@@ -12,6 +12,7 @@ from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 from typer.completion import install_callback as _install_completion_callback
 from typer.completion import show_callback as _show_completion_callback
 
@@ -629,7 +630,7 @@ def software_list(
         raise typer.Exit(code=1) from exc
 
     if cfg.software:
-        reg_table = Table(title="Registered Software Aliases", box=box.SQUARE)
+        reg_table = Table(title="Registered Software Aliases", box=box.SQUARE, show_lines=True)
         reg_table.add_column("Alias", style="bold")
         reg_table.add_column("Software")
         reg_table.add_column("Kind")
@@ -659,32 +660,30 @@ def software_list(
             if item.metadata is not None and item.metadata.has_tool(software)
         ]
 
-    local_table = Table(title="Artifacts Across Configured Sources", box=box.SQUARE)
-    local_table.add_column("ID", style="bold cyan")
-    local_table.add_column("Source")
-    local_table.add_column("Contents")
-    local_table.add_column("Mode")
-    local_table.add_column("File", style="dim")
-    local_table.add_column("Notes")
+    local_table = Table(
+        title="Artifacts Across Configured Sources", box=box.SQUARE, show_lines=True
+    )
+    local_table.add_column("ID", style="bold cyan", no_wrap=True)
+    local_table.add_column("Source", no_wrap=True)
+    local_table.add_column("Mode", no_wrap=True)
+    local_table.add_column("Contents / File / Notes", overflow="fold")
     for item in listings:
         src_label = f"{item.source_name} (ro)" if item.readonly else item.source_name
+        notes = ""
         if item.metadata is not None:
-            contents = item.metadata.summary_tools()
-            notes = item.metadata.notes or "-"
+            details = Text(item.metadata.summary_tools())
+            notes = item.metadata.notes
         elif item.metadata_error:
-            contents = "[red]invalid metadata[/red]"
+            details = Text("invalid metadata", style="red")
             notes = item.metadata_error
         else:
-            contents = "[dim]no metadata[/dim]"
-            notes = "-"
-        local_table.add_row(
-            item.display_id,
-            src_label,
-            contents,
-            item.invoke_mode,
-            item.path.name,
-            notes,
-        )
+            details = Text("no metadata", style="dim")
+        details.append("\nfile: ", style="dim")
+        details.append(item.path.name)
+        if notes:
+            details.append("\nnote: ", style="dim")
+            details.append(notes)
+        local_table.add_row(item.display_id, src_label, item.invoke_mode, details)
     console.print(local_table)
 
 
