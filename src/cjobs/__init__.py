@@ -1,3 +1,3 @@
 """cjobs — HPC job generation and workflow suite."""
 
-__version__ = "0.13.1"
+__version__ = "0.13.2"
