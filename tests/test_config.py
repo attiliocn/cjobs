@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
+from cjobs.cli import app
 from cjobs.config import (
     CheckStatus,
     CjobsConfig,
@@ -101,3 +103,50 @@ def test_doctor_reports_missing_registered_artifact(tmp_path: Path) -> None:
     sw_checks = [r for r in results if r.name == "software:orca611"]
     assert len(sw_checks) == 1
     assert sw_checks[0].status == CheckStatus.FAIL
+
+
+runner = CliRunner()
+
+
+def test_cli_config_nuke_removes_config_and_temp_file(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("schema_version = 1\n", encoding="utf-8")
+    temp_file = cfg_file.with_suffix(".toml.tmp")
+    temp_file.write_text("stale", encoding="utf-8")
+
+    res = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file), "--yes"])
+    assert res.exit_code == 0, res.output
+    assert not cfg_file.exists()
+    assert not temp_file.exists()
+    assert "Removed" in res.output
+    assert "Configuration cleared" in res.output
+
+    res_again = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file), "--yes"])
+    assert res_again.exit_code == 0, res_again.output
+    assert "Nothing to remove" in res_again.output
+
+
+def test_cli_config_nuke_uses_env_config_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_file = tmp_path / "from-env.toml"
+    cfg_file.write_text("schema_version = 1\n", encoding="utf-8")
+    monkeypatch.setenv("CJOBS_CONFIG", str(cfg_file))
+
+    res = runner.invoke(app, ["config", "nuke", "--yes"])
+    assert res.exit_code == 0, res.output
+    assert not cfg_file.exists()
+
+
+def test_cli_config_nuke_prompts_for_confirmation(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("schema_version = 1\n", encoding="utf-8")
+
+    res_no = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file)], input="n\n")
+    assert res_no.exit_code == 1
+    assert "Aborted" in res_no.output
+    assert cfg_file.exists()
+
+    res_yes = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file)], input="y\n")
+    assert res_yes.exit_code == 0, res_yes.output
+    assert not cfg_file.exists()

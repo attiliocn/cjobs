@@ -532,6 +532,38 @@ def config_use(
     console.print(f"[green]Active profile set to[/green] [cyan]{profile}[/cyan] ({saved})")
 
 
+@config_app.command("nuke")
+def config_nuke(
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Skip the confirmation prompt.")
+    ] = False,
+) -> None:
+    """Delete the cjobs configuration file to start from a clean state."""
+    path = get_config_path(config_path)
+    candidates = [path, path.with_suffix(".toml.tmp")]
+    existing = [c for c in candidates if c.is_file() or c.is_symlink()]
+    if not existing:
+        console.print(f"[dim]Nothing to remove: {path} not found.[/dim]")
+        return
+    if not yes and not typer.confirm(f"Delete {path}? This cannot be undone.", default=False):
+        console.print("[yellow]Aborted.[/yellow]")
+        raise typer.Exit(code=1)
+
+    removed: list[Path] = []
+    try:
+        for candidate in existing:
+            candidate.unlink()
+            removed.append(candidate)
+    except OSError as exc:
+        err_console.print(f"[red]ERROR:[/red] failed to remove {candidate}: {exc}")
+        raise typer.Exit(code=1) from exc
+
+    for candidate in removed:
+        console.print(f"[green]Removed:[/green] {candidate}")
+    console.print("Configuration cleared. Run [bold]cj init[/bold] to create a new profile.")
+
+
 @software_app.command("list")
 def software_list(
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
