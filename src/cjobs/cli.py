@@ -30,6 +30,7 @@ from cjobs.cli_help import (
 from cjobs.config import (
     CheckStatus,
     CjobsConfig,
+    ClusterProfile,
     ConfigError,
     get_config_path,
     load_config,
@@ -663,7 +664,7 @@ def software_list(
     local_table = Table(
         title="Artifacts Across Configured Sources", box=box.SQUARE, show_lines=True
     )
-    local_table.add_column("ID", style="bold cyan", no_wrap=True)
+    local_table.add_column("Artifact ID", style="bold cyan", no_wrap=True)
     local_table.add_column("Source", no_wrap=True)
     local_table.add_column("Mode", no_wrap=True)
     local_table.add_column("Details", overflow="fold")
@@ -872,6 +873,22 @@ def software_sync(
         console.print(f"[green]{action} ({src.name}):[/green] {src.remote} -> {src.path}")
 
 
+def _valid_artifact_ids(cfg: CjobsConfig, prof: ClusterProfile, software: str) -> list[str]:
+    """Return IDs/aliases that can be passed as --artifact for a software recipe."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for item in list_source_artifacts(prof):
+        if item.metadata is not None and item.metadata.has_tool(software):
+            if item.display_id not in seen:
+                seen.add(item.display_id)
+                ids.append(item.display_id)
+    for alias, entry in sorted(cfg.software.items()):
+        if entry.software == software and alias not in seen:
+            seen.add(alias)
+            ids.append(alias)
+    return ids
+
+
 def _resolve_inputs(software: str, raw_inputs: list[Path] | None, work_dir: Path) -> list[Path]:
     if raw_inputs:
         return [p if p.is_absolute() else work_dir / p for p in raw_inputs]
@@ -911,9 +928,18 @@ def _run_gen_or_submit(
         recipe = get_recipe(software)
         chosen_artifact = artifact or prof.default_artifacts.get(recipe.name)
         if not chosen_artifact:
+            valid_ids = _valid_artifact_ids(cfg, prof, recipe.name)
+            if valid_ids:
+                ids_line = f"Valid IDs: {', '.join(valid_ids)}."
+            else:
+                ids_line = (
+                    f"No valid artifact IDs found for '{recipe.name}'; "
+                    "run 'cj software list' to inspect configured sources."
+                )
             raise GenerationError(
                 f"No artifact specified for '{recipe.name}'. Pass --artifact/-a <id> "
-                f"or set profiles.{active_name}.default_artifacts.{recipe.name} in config.toml."
+                f"or set profiles.{active_name}.default_artifacts.{recipe.name} in config.toml.\n"
+                f"{ids_line}"
             )
         resolved_artifact = resolve_artifact(
             cfg,

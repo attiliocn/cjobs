@@ -276,6 +276,44 @@ def test_cli_software_add_source_and_artifact(tmp_path: Path) -> None:
     assert load_config(cfg_file).software["orca611"].software == "orca"
 
 
+def test_cli_gen_missing_artifact_lists_valid_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    (sw_dir / "orca-6.1.1.sif").write_text("x")
+    (sw_dir / "orca-6.1.1.meta.toml").write_text(
+        "schema_version = 1\n"
+        'id = "orca611"\n'
+        'invoke_mode = "exec"\n'
+        '[[tools]]\nname = "orca"\nversion = "6.1.1"\n',
+        encoding="utf-8",
+    )
+    cfg_file = tmp_path / "config.toml"
+    save_config(
+        CjobsConfig(
+            profiles={
+                "default": ClusterProfile(
+                    software_store=SoftwareStoreConfig(
+                        local_dir=str(sw_dir),
+                        sources=[
+                            SoftwareSource(name="home", kind="local", path=str(sw_dir))
+                        ],
+                    )
+                )
+            }
+        ),
+        cfg_file,
+    )
+    (tmp_path / "water.inp").write_text("! HF\n")
+    monkeypatch.chdir(tmp_path)
+
+    res = runner.invoke(app, ["gen", "orca", "--config", str(cfg_file)])
+    assert res.exit_code == 1
+    assert "No artifact specified for 'orca'" in res.output
+    assert "Valid IDs: orca611" in res.output
+
+
 def test_cli_software_sync(monkeypatch, tmp_path: Path) -> None:
     cfg_file = tmp_path / "config.toml"
     source = SoftwareSource(
@@ -370,6 +408,7 @@ def test_sidecar_metadata_id_resolution_tiebreaking_and_exec_mode(
     # CLI list & info display metadata
     res_list = runner.invoke(app, ["software", "list", "--config", str(cfg_file)])
     assert res_list.exit_code == 0, res_list.output
+    assert "Artifact ID" in res_list.output
     assert "orca611" in res_list.output
     assert "orca 6.1.1" in res_list.output
     assert "xtb 6.7.1" in res_list.output
