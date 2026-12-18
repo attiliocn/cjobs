@@ -11,7 +11,7 @@ HPC job generation and workflow suite for scientific computing (Slurm and PBS Pr
    - Archives outputs to `<input>_<jobid>.tar.gz` (success) or `<input>_<jobid>_failed.tar.gz` (failure), stripping large software-specific temporary files (`*.tmp`, `*.bas*`, `*.PAUX.tmp`, `*.densities`, etc.) before compressing failed runs.
    - Verifies GNU `tar` status (`<= 1`); on fatal archive error (`>= 2`), deletes the partial archive and **preserves scratch** for recovery.
    - Validates both process exit code and normal-termination marker (e.g., `ORCA TERMINATED NORMALLY`) before propagating exit status to the scheduler.
-4. **Declarative, validated cluster profiles:** `~/.config/cjobs/config.toml` validated via Pydantic v2, capturing scheduler, scratch topology (`shared` vs `node-local`), scratch direct-access model, container runtime (`apptainer` / `singularity` / `none`), and multi-node policy.
+4. **Declarative, validated cluster profiles:** `~/.config/cjobs/config.toml` validated via Pydantic v2, capturing scheduler, scratch topology (`shared` vs `node-local`), scratch direct-access model, container runtime (`singularity` / `apptainer` / `none`), and multi-node policy.
 
 ## Installation
 

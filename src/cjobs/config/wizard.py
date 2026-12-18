@@ -43,10 +43,10 @@ def detect_environment() -> DetectedEnvironment:
     else:
         scheduler = None
 
-    if shutil.which("apptainer"):
-        runtime: ContainerRuntime | None = "apptainer"
-    elif shutil.which("singularity"):
-        runtime = "singularity"
+    if shutil.which("singularity"):
+        runtime: ContainerRuntime | None = "singularity"
+    elif shutil.which("apptainer"):
+        runtime = "apptainer"
     else:
         runtime = None
 
@@ -133,8 +133,8 @@ def run_init_wizard(
         )
         scratch_topology = Prompt.ask(
             "Scratch topology",
-            choices=["node-local", "shared"],
-            default="node-local",
+            choices=["shared", "node-local"],
+            default="shared",
         )
         direct_access = Confirm.ask(
             "Is scratch directly accessible from the login node?",
@@ -143,30 +143,18 @@ def run_init_wizard(
         if detected.container_runtime:
             container_runtime = Prompt.ask(
                 "Container runtime on compute nodes",
-                choices=["apptainer", "singularity", "none"],
+                choices=["singularity", "apptainer", "none"],
                 default=detected.container_runtime,
             )
         else:
             container_runtime = Prompt.ask(
                 "Container runtime on compute nodes",
-                choices=["apptainer", "singularity", "none"],
+                choices=["singularity", "apptainer", "none"],
             )
-        modules_raw = Prompt.ask(
-            "Environment modules to load before running jobs (comma-separated, blank for none)",
-            default="",
-        )
-        modules = [m.strip() for m in modules_raw.split(",") if m.strip()]
 
         software_dir = Prompt.ask(
             "Persistent software/container directory in $HOME (never /scratch)",
-            default="~/cjobs-software",
-        )
-        rclone_remote = (
-            Prompt.ask(
-                "Optional rclone remote for containers/software (e.g. gdrive:containers, blank to skip)",
-                default="",
-            ).strip()
-            or None
+            default="~/containers/local",
         )
 
         default_part_hint = detected.partitions[0] if detected.partitions else ""
@@ -177,7 +165,7 @@ def run_init_wizard(
             ).strip()
             or None
         )
-        default_walltime = FloatPrompt.ask("Default walltime (hours)", default=168.0)
+        default_walltime = FloatPrompt.ask("Default walltime (hours)", default=4.0)
 
         multinode = False
         if scratch_topology == "shared":
@@ -192,11 +180,9 @@ def run_init_wizard(
             ),
             containers=ContainerConfig(
                 runtime=container_runtime,  # type: ignore[arg-type]
-                module_load=modules,
             ),
             software_store=SoftwareStoreConfig(
                 local_dir=software_dir,
-                rclone_remote=rclone_remote,
             ),
             default_partition=default_partition,
             default_walltime_hours=default_walltime,

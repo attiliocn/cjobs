@@ -26,7 +26,7 @@ class ScratchConfig(BaseModel):
         description="Subdirectory inside base_dir where per-job exeDirs are created.",
     )
     topology: ScratchTopology = Field(
-        default="node-local",
+        default="shared",
         description="Whether compute nodes share scratch ('shared') or have local disks ('node-local').",
     )
     direct_access: bool = Field(
@@ -47,7 +47,7 @@ class ContainerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     runtime: ContainerRuntime = Field(
-        default="apptainer",
+        default="singularity",
         description="Container runtime on compute nodes ('apptainer', 'singularity', or 'none').",
     )
     module_load: list[str] = Field(
@@ -115,7 +115,7 @@ class SoftwareStoreConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     local_dir: str = Field(
-        default="~/cjobs-software",
+        default="~/containers/local",
         description="Default persistent directory in $HOME storing containers/binaries (never in /scratch).",
     )
     rclone_remote: str | None = Field(
@@ -212,9 +212,9 @@ class ClusterProfile(BaseModel):
         description="Optional default Slurm partition or PBS queue.",
     )
     default_walltime_hours: float = Field(
-        default=168.0,
+        default=4.0,
         gt=0,
-        description="Default maximum walltime in hours (168h = 7 days).",
+        description="Default maximum walltime in hours (4h by default).",
     )
     multinode_supported: bool = Field(
         default=False,

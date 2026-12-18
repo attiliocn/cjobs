@@ -295,6 +295,6 @@ def test_sidecar_metadata_id_resolution_tiebreaking_and_exec_mode(
     )
     assert res_gen.exit_code == 0, res_gen.output
     script = (calc_dir / "cjobs_water.sh").read_text(encoding="utf-8")
-    assert "apptainer exec \\" in script
+    assert "singularity exec \\" in script
     assert '--pwd "$PWD"' in script
     assert 'orca "$job"' in script

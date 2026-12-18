@@ -14,6 +14,7 @@ from cjobs.config import (
     CjobsConfig,
     ClusterProfile,
     ConfigError,
+    ContainerConfig,
     ScratchConfig,
     SoftwareEntry,
     SoftwareStoreConfig,
@@ -171,6 +172,32 @@ def test_detect_environment_slurm_and_apptainer(monkeypatch: pytest.MonkeyPatch)
     assert detected.partitions == ["cpu", "gpu"]
 
 
+def test_detect_environment_prefers_singularity_over_apptainer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tools = {
+        "sbatch": "/usr/bin/sbatch",
+        "sinfo": "/usr/bin/sinfo",
+        "singularity": "/usr/bin/singularity",
+        "apptainer": "/usr/bin/apptainer",
+    }
+    monkeypatch.setattr("cjobs.config.wizard.shutil.which", lambda name: tools.get(name))
+
+    class _Proc:
+        returncode = 0
+        stdout = "cpu*\n"
+
+    monkeypatch.setattr("cjobs.config.wizard.subprocess.run", lambda *a, **k: _Proc())
+    assert detect_environment().container_runtime == "singularity"
+
+
+def test_profile_and_init_defaults() -> None:
+    assert ScratchConfig().topology == "shared"
+    assert SoftwareStoreConfig().local_dir == "~/containers/local"
+    assert ContainerConfig().runtime == "singularity"
+    assert ClusterProfile().default_walltime_hours == 4.0
+
+
 def test_detect_environment_pbs_and_singularity(monkeypatch: pytest.MonkeyPatch) -> None:
     tools = {"qsub": "/usr/bin/qsub", "singularity": "/usr/bin/singularity"}
     monkeypatch.setattr("cjobs.config.wizard.shutil.which", lambda name: tools.get(name))
@@ -213,6 +240,9 @@ def test_non_interactive_init_uses_none_runtime_when_missing(
     profile = cfg.profiles["local"]
     assert profile.scheduler == "slurm"
     assert profile.containers.runtime == "none"
+    assert profile.containers.module_load == []
+    assert profile.scratch.topology == "shared"
+    assert profile.default_walltime_hours == 4.0
     assert profile.default_partition == "cpu"
 
 
