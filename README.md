@@ -31,7 +31,7 @@ Updating (compares the installed version with the remote repository and reinstal
 
 ```bash
 cj update --check   # only report whether a newer version exists
-cj update           # install it (same as: cj --update)
+cj update           # install it
 ```
 
 Manual update with `uv` (without the built-in updater):
@@ -186,6 +186,21 @@ Tracked features and user-feedback items to implement next:
 - **F10. Scheduler Directive Pass-Through & Opt-In `--time=max`:** allow passing arbitrary `#SBATCH`/`#PBS` directives via CLI (evaluating validation policy) and evaluate an explicit opt-in `--time=max` flag (never as default).
 - **F11. Dedicated IRC Workflow (ORCA & Gaussian):** dedicated subcommand (e.g., `cjobs orca irc` + Gaussian equivalent) accepting TS geometry + optional Hessian file, supporting `Direction both` or split `forward`/`backward` jobs, `InitHess read` / `Hess_Filename`, and automatic Hessian staging (`${job%_*}.hess`).
 - **F12. Cross-Runtime Timeout / Failure File-Return Audit:** extend automated `SIGTERM`/walltime file-return tests beyond ORCA to Gaussian, xTB, and CREST, and verify against real clusters.
+
+### Technical Debt / Review Notes
+
+- **CLI help panel ordering (`src/cjobs/cli_help.py`):** Typer has no public hook for
+  panel order (`rich_format_help` hard-codes Options before Commands). The module ports
+  that renderer and depends on Typer internal helpers (`typer.rich_utils._print_commands_panel`,
+  `_print_options_panel`, `_get_help_text`, `_get_rich_console`, `_fix_linebreaks`,
+  `_make_rich_text`, `_RICH_HELP_PANEL_NAME`, `highlighter`; `typer.core.HAS_RICH`,
+  `MARKUP_MODE_KEY`). Written against Typer 0.29.4. Re-check on
+  every Typer upgrade and run `tests/test_cli_menu.py`; replace with the public API if
+  Typer ever exposes a panel-order hook.
+- **`ADDINS` completion switches (`src/cjobs/cli.py` `main`):** the built-in Typer
+  `--install-completion`/`--show-completion` options cannot be assigned a
+  `rich_help_panel`, so the app sets `add_completion=False` and re-declares both options
+  with callbacks from `typer.completion`. Revisit when Typer supports panels for them.
 
 ### Under Evaluation (Not Committed Yet)
 

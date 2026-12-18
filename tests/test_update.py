@@ -1,4 +1,4 @@
-"""Tests for the self-update checker (`cj update` / `cj --update`)."""
+"""Tests for the self-update checker (`cj update`)."""
 
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ def test_cli_update_installs_when_newer(monkeypatch) -> None:
     called: list[str] = []
     monkeypatch.setattr("cjobs.cli.perform_update", lambda ref: called.append(ref) or 0)
 
-    res = runner.invoke(app, ["--update"])
+    res = runner.invoke(app, ["update"])
     assert res.exit_code == 0, res.output
     assert called == ["refactor"]
     assert "Update completed" in res.output

@@ -8,11 +8,22 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from typer.completion import install_callback as _install_completion_callback
+from typer.completion import show_callback as _show_completion_callback
 
 from cjobs import __version__
+from cjobs.cli_help import (
+    PANEL_ADDINS,
+    PANEL_CONFIG,
+    PANEL_ENVIRONMENT,
+    PANEL_EXECUTION,
+    CjobsMainGroup,
+    CommandsFirstGroup,
+)
 from cjobs.config import (
     CheckStatus,
     CjobsConfig,
@@ -67,19 +78,27 @@ app = typer.Typer(
     name="cjobs",
     help="HPC job generation and workflow suite for scientific computing.",
     rich_markup_mode="rich",
+    cls=CjobsMainGroup,
+    add_completion=False,
 )
-config_app = typer.Typer(help="Inspect and switch cjobs cluster profiles.", no_args_is_help=True)
+config_app = typer.Typer(
+    help="Inspect and switch cjobs cluster profiles.",
+    no_args_is_help=True,
+    cls=CommandsFirstGroup,
+)
 software_app = typer.Typer(
     help="Manage containers, binaries, multi-source paths, and cluster modules.",
     no_args_is_help=True,
+    cls=CommandsFirstGroup,
 )
 source_app = typer.Typer(
     help="Manage ordered software sources ($HOME, shared group folders, rclone remotes).",
     no_args_is_help=True,
+    cls=CommandsFirstGroup,
 )
 software_app.add_typer(source_app, name="source")
-app.add_typer(config_app, name="config")
-app.add_typer(software_app, name="software")
+app.add_typer(config_app, name="config", rich_help_panel=PANEL_CONFIG)
+app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
 
 console = Console()
 err_console = Console(stderr=True)
@@ -94,14 +113,8 @@ BANNER = r"""
 """.strip("\n")
 
 
-def _version_callback(value: bool) -> None:
-    if value:
-        console.print(f"cjobs {__version__}")
-        raise typer.Exit()
-
-
 def _run_update(*, check_only: bool, ref: str) -> int:
-    """Shared implementation for `cj update` and `cj --update`. Returns the exit code."""
+    """Shared implementation for `cj update`. Returns the exit code."""
     err_console.print(f"[dim]Checking {ref} for updates (timeout 5s)...[/dim]")
     try:
         status = check_for_update(ref)
@@ -117,7 +130,7 @@ def _run_update(*, check_only: bool, ref: str) -> int:
         f"[yellow]Update available:[/yellow] v{status.current} -> [bold]v{status.latest}[/bold] (ref {ref})"
     )
     if check_only:
-        console.print("Run [bold]cj update[/bold] (or [bold]cj --update[/bold]) to install it.")
+        console.print("Run [bold]cj update[/bold] to install it.")
         return 0
 
     console.print(f"[cyan]Updating via uv[/cyan]: {install_spec(ref)}")
@@ -129,35 +142,36 @@ def _run_update(*, check_only: bool, ref: str) -> int:
     if code != 0:
         err_console.print(f"[red]ERROR:[/red] uv exited with status {code}.")
         return code
-    console.print("[green]Update completed.[/green] Run [bold]cj --version[/bold] to confirm.")
+    console.print("[green]Update completed.[/green] Run [bold]cj version[/bold] to confirm.")
     return 0
-
-
-def _update_callback(value: bool) -> None:
-    if value:
-        raise typer.Exit(code=_run_update(check_only=False, ref=DEFAULT_REF))
 
 
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
-    version: Annotated[
+    # Completion switches are re-declared here instead of using Typer's
+    # add_completion=True: the built-in completion options do not accept
+    # rich_help_panel, and cjobs renders them in the trailing ADDINS panel.
+    # The app is created with add_completion=False; callbacks come from
+    # typer.completion (review when bumping Typer). See cjobs/cli_help.py.
+    install_completion: Annotated[
         bool,
         typer.Option(
-            "--version",
-            "-V",
-            callback=_version_callback,
+            "--install-completion",
+            help="Install completion for the current shell.",
+            callback=_install_completion_callback,
             is_eager=True,
-            help="Show cjobs version and exit.",
+            rich_help_panel=PANEL_ADDINS,
         ),
     ] = False,
-    update_flag: Annotated[
+    show_completion: Annotated[
         bool,
         typer.Option(
-            "--update",
-            callback=_update_callback,
+            "--show-completion",
+            help="Show completion for the current shell, to copy it or customize the installation.",
+            callback=_show_completion_callback,
             is_eager=True,
-            help="Check for a newer cjobs version and install it (same as 'update').",
+            rich_help_panel=PANEL_ADDINS,
         ),
     ] = False,
 ) -> None:
@@ -171,7 +185,7 @@ def main(
         raise typer.Exit()
 
 
-@app.command()
+@app.command(rich_help_panel=PANEL_CONFIG)
 def update(
     check: Annotated[
         bool,
@@ -182,13 +196,22 @@ def update(
         typer.Option("--ref", help="Git branch/tag of the repository to compare against."),
     ] = DEFAULT_REF,
 ) -> None:
-    """Check for a newer cjobs version and update it through uv."""
+    """Check for a newer cjobs version and install it through uv when available.
+
+    With no options, installs the update when one is available (--check only reports it).
+    """
     code = _run_update(check_only=check, ref=ref)
     if code != 0:
         raise typer.Exit(code=code)
 
 
-@app.command()
+@app.command("version", rich_help_panel=PANEL_CONFIG)
+def version_cmd() -> None:
+    """Show the installed cjobs version."""
+    console.print(f"cjobs {__version__}")
+
+
+@app.command(rich_help_panel=PANEL_CONFIG)
 def init(
     profile: Annotated[
         str, typer.Option("--profile", "-p", help="Cluster profile name.")
@@ -220,7 +243,7 @@ def init(
     console.print("Run [bold]cjobs doctor[/bold] to validate your environment.")
 
 
-@app.command()
+@app.command(rich_help_panel=PANEL_CONFIG)
 def doctor(
     profile: Annotated[
         str | None, typer.Option("--profile", "-p", help="Cluster profile to validate.")
@@ -240,7 +263,7 @@ def doctor(
         profile_name=profile,
         check_remote=check_remote,
     )
-    table = Table(title="cjobs doctor")
+    table = Table(title="cjobs doctor", box=box.SQUARE)
     table.add_column("Check", style="bold")
     table.add_column("Status")
     table.add_column("Details")
@@ -261,7 +284,7 @@ def doctor(
         raise typer.Exit(code=1)
 
 
-@app.command()
+@app.command(rich_help_panel=PANEL_CONFIG)
 def probe(
     compute: Annotated[
         bool,
@@ -313,7 +336,11 @@ def probe(
         typer.Option("--config", help="Override path to config.toml (used with --save-profile)."),
     ] = None,
 ) -> None:
-    """Map cluster structure automatically and write a diagnostic + config logfile."""
+    """Map cluster structure automatically and write a diagnostic + config logfile.
+
+    By default also probes a compute node when a scheduler is available
+    (--no-compute skips it).
+    """
     err_console.print("[dim]Probing login node...[/dim]")
     login_info = probe_login_node(scratch_candidates=[scratch_dir])
     compute_info = None
@@ -405,7 +432,7 @@ def probe(
         typer.echo(report.model_dump_json(indent=2))
         return
 
-    summary = Table(title=f"Cluster Probe — {report.login.hostname}")
+    summary = Table(title=f"Cluster Probe — {report.login.hostname}", box=box.SQUARE)
     summary.add_column("Property", style="bold")
     summary.add_column("Value")
     summary.add_row(
@@ -428,7 +455,7 @@ def probe(
     console.print(summary)
 
     if report.login.partitions:
-        ptable = Table(title="Partitions / Queues")
+        ptable = Table(title="Partitions / Queues", box=box.SQUARE)
         ptable.add_column("Name", style="bold")
         ptable.add_column("Nodes")
         ptable.add_column("CPUs")
@@ -466,7 +493,7 @@ def config_show(
         err_console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    table = Table(title=f"Cluster Profiles (active: {cfg.active_profile})")
+    table = Table(title=f"Cluster Profiles (active: {cfg.active_profile})", box=box.SQUARE)
     table.add_column("Profile", style="bold")
     table.add_column("Scheduler")
     table.add_column("Scratch")
@@ -488,7 +515,7 @@ def config_show(
     console.print(table)
 
 
-@config_app.command("use")
+@config_app.command("use", no_args_is_help=True)
 def config_use(
     profile: Annotated[str, typer.Argument(help="Profile name to set as active.")],
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
@@ -526,7 +553,11 @@ def software_list(
     ] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """List registered aliases, artifacts with metadata across all sources, and optional cluster modules."""
+    """List registered aliases, artifacts with metadata across all sources, and optional cluster modules.
+
+    Without --software, lists every artifact across all sources; --modules additionally lists
+    the cluster modules (`module avail`).
+    """
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
@@ -535,7 +566,7 @@ def software_list(
         raise typer.Exit(code=1) from exc
 
     if cfg.software:
-        reg_table = Table(title="Registered Software Aliases")
+        reg_table = Table(title="Registered Software Aliases", box=box.SQUARE)
         reg_table.add_column("Alias", style="bold")
         reg_table.add_column("Software")
         reg_table.add_column("Kind")
@@ -563,7 +594,7 @@ def software_list(
             if item.metadata is not None and item.metadata.has_tool(software)
         ]
 
-    local_table = Table(title="Artifacts Across Configured Sources")
+    local_table = Table(title="Artifacts Across Configured Sources", box=box.SQUARE)
     local_table.add_column("ID", style="bold cyan")
     local_table.add_column("Source")
     local_table.add_column("Contents")
@@ -599,7 +630,8 @@ def software_list(
             )
         else:
             mod_table = Table(
-                title=f"Cluster Modules (`module avail`{f', filter={module_filter}' if module_filter else ''})"
+                title=f"Cluster Modules (`module avail`{f', filter={module_filter}' if module_filter else ''})",
+                box=box.SQUARE,
             )
             mod_table.add_column("Module", style="bold")
             for mod in mods:
@@ -607,7 +639,7 @@ def software_list(
             console.print(mod_table)
 
 
-@software_app.command("info")
+@software_app.command("info", no_args_is_help=True)
 def software_info(
     target: Annotated[
         str,
@@ -651,7 +683,7 @@ def software_info(
     console.print(Panel("\n".join(lines), title=f"Artifact Info — {title}", border_style="cyan"))
 
     if meta is not None and meta.tools:
-        ttable = Table(title="Bundled Tools")
+        ttable = Table(title="Bundled Tools", box=box.SQUARE)
         ttable.add_column("Tool", style="bold")
         ttable.add_column("Version")
         ttable.add_column("Notes")
@@ -680,7 +712,7 @@ def software_modules(
     title = f"Available Modules ({len(mods)})"
     if filter_text:
         title += f" — filter: {filter_text}"
-    table = Table(title=title)
+    table = Table(title=title, box=box.SQUARE)
     table.add_column("Module", style="bold")
     for mod in mods:
         table.add_row(mod)
@@ -700,7 +732,7 @@ def source_list(
         err_console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    table = Table(title=f"Software Sources (profile: {active_name})")
+    table = Table(title=f"Software Sources (profile: {active_name})", box=box.SQUARE)
     table.add_column("#", style="dim")
     table.add_column("Name", style="bold")
     table.add_column("Kind")
@@ -719,7 +751,7 @@ def source_list(
     console.print(table)
 
 
-@source_app.command("add")
+@source_app.command("add", no_args_is_help=True)
 def source_add(
     name: Annotated[str, typer.Argument(help="Short source name (e.g. home, group, gdrive).")],
     path: Annotated[
@@ -759,7 +791,7 @@ def source_add(
     )
 
 
-@software_app.command("add")
+@software_app.command("add", no_args_is_help=True)
 def software_add(
     alias: Annotated[str, typer.Argument(help="Short alias (e.g. orca611, g16).")],
     software: Annotated[str, typer.Argument(help="Recipe name: orca, gaussian, xtb, or crest.")],
@@ -807,7 +839,10 @@ def software_sync(
     ] = False,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """Sync containers/binaries from configured rclone remote(s) to $HOME on the login node."""
+    """Sync containers/binaries from configured rclone remote(s) to $HOME on the login node.
+
+    With no --source given, syncs every configured rclone source.
+    """
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
@@ -976,7 +1011,7 @@ def _run_gen_or_submit(
         console.print(f"[green]Submitted ({backend.submit_cmd}):[/green] {proc.stdout.strip()}")
 
 
-@app.command("sample")
+@app.command("sample", rich_help_panel=PANEL_ENVIRONMENT)
 def sample_cmd(
     name: Annotated[
         str | None,
@@ -990,16 +1025,20 @@ def sample_cmd(
     ] = False,
     every: Annotated[bool, typer.Option("--all", help="Write every sample.")] = False,
     show_list: Annotated[
-        bool, typer.Option("--list", help="List available samples and exit.")
+        bool,
+        typer.Option(
+            "--list", help="Show available samples and exit (default when no sample is given)."
+        ),
     ] = False,
 ) -> None:
     """Write a ready-to-run sample XYZ into the current directory.
 
+    With no sample given, lists the bundled samples (same as --list).
     Skips hand-crafted input files when smoke-testing on the cluster:
     `cj sample water && cj gen orca water27_h2o.xyz ...`.
     """
     if show_list or (name is None and not every):
-        table = Table(title="Bundled samples")
+        table = Table(title="Bundled samples", box=box.SQUARE)
         table.add_column("Name", style="cyan", no_wrap=True)
         table.add_column("File", style="green", no_wrap=True)
         table.add_column("Atoms", justify="right")
@@ -1023,7 +1062,7 @@ def sample_cmd(
     console.print(f"[dim]{attribution_note()}[/dim]")
 
 
-@app.command("gen")
+@app.command("gen", rich_help_panel=PANEL_EXECUTION, no_args_is_help=True)
 def gen_cmd(
     software: Annotated[
         str, typer.Argument(help="Software recipe: orca, gaussian, xtb, or crest.")
@@ -1091,7 +1130,10 @@ def gen_cmd(
         Path | None, typer.Option("--config", help="Override path to config.toml.")
     ] = None,
 ) -> None:
-    """Generate scheduler job script(s) without submitting."""
+    """Generate scheduler job script(s) without submitting.
+
+    If no INPUTS are given, matching input files in the current directory are auto-discovered.
+    """
     _run_gen_or_submit(
         do_submit=False,
         software=software,
@@ -1116,7 +1158,7 @@ def gen_cmd(
     )
 
 
-@app.command("submit")
+@app.command("submit", rich_help_panel=PANEL_EXECUTION, no_args_is_help=True)
 def submit_cmd(
     software: Annotated[
         str, typer.Argument(help="Software recipe: orca, gaussian, xtb, or crest.")
@@ -1181,7 +1223,10 @@ def submit_cmd(
         Path | None, typer.Option("--config", help="Override path to config.toml.")
     ] = None,
 ) -> None:
-    """Generate job script(s) and submit them to the configured scheduler."""
+    """Generate job script(s) and submit them to the configured scheduler.
+
+    If no INPUTS are given, matching input files in the current directory are auto-discovered.
+    """
     _run_gen_or_submit(
         do_submit=True,
         software=software,

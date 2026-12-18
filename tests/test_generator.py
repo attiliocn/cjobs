@@ -180,4 +180,5 @@ def test_cli_no_args_prints_ascii_banner_and_help() -> None:
     res = runner.invoke(app, [])
     assert res.exit_code == 0
     assert "/ __|| |/ _ \\" in res.output
-    assert "Commands" in res.output
+    assert "Execution" in res.output
+    assert "Configuration" in res.output

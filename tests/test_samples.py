@@ -68,6 +68,14 @@ def test_cli_list_shows_every_sample() -> None:
     assert "CC-BY-4.0" in res.stdout
 
 
+def test_cli_help_documents_no_arg_default() -> None:
+    res = runner.invoke(app, ["sample", "--help"])
+    assert res.exit_code == 0, res.stdout
+    out = " ".join(res.output.replace("│", " ").split())
+    assert "With no sample given, lists the bundled samples" in out
+    assert "default when no sample is given" in out
+
+
 def test_cli_writes_sample_into_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     res = runner.invoke(app, ["sample", "melatonin"])
