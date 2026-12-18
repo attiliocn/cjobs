@@ -666,18 +666,19 @@ def software_list(
     local_table.add_column("ID", style="bold cyan", no_wrap=True)
     local_table.add_column("Source", no_wrap=True)
     local_table.add_column("Mode", no_wrap=True)
-    local_table.add_column("Contents / File / Notes", overflow="fold")
+    local_table.add_column("Details", overflow="fold")
     for item in listings:
         src_label = f"{item.source_name} (ro)" if item.readonly else item.source_name
         notes = ""
+        details = Text("contents: ", style="dim")
         if item.metadata is not None:
-            details = Text(item.metadata.summary_tools())
+            details.append(item.metadata.summary_tools())
             notes = item.metadata.notes
         elif item.metadata_error:
-            details = Text("invalid metadata", style="red")
+            details.append("invalid metadata", style="red")
             notes = item.metadata_error
         else:
-            details = Text("no metadata", style="dim")
+            details.append("no metadata", style="dim")
         details.append("\nfile: ", style="dim")
         details.append(item.path.name)
         if notes:
