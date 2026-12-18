@@ -81,8 +81,8 @@ app = typer.Typer(
     cls=CjobsMainGroup,
     add_completion=False,
 )
-config_app = typer.Typer(
-    help="Inspect and switch cjobs cluster profiles.",
+profiles_app = typer.Typer(
+    help="Inspect and manage cjobs cluster profiles.",
     no_args_is_help=True,
     cls=CommandsFirstGroup,
 )
@@ -97,7 +97,7 @@ source_app = typer.Typer(
     cls=CommandsFirstGroup,
 )
 software_app.add_typer(source_app, name="source")
-app.add_typer(config_app, name="config", rich_help_panel=PANEL_CONFIG)
+app.add_typer(profiles_app, name="profiles", rich_help_panel=PANEL_CONFIG)
 app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
 
 console = Console()
@@ -474,16 +474,16 @@ def probe(
         console.print(f"[dim]Note:[/dim] {note}")
 
 
-@config_app.command("path")
-def config_path_cmd(
+@profiles_app.command("path")
+def profiles_path_cmd(
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
     """Show the resolved configuration file path."""
     console.print(str(get_config_path(config_path)))
 
 
-@config_app.command("show")
-def config_show(
+@profiles_app.command("show")
+def profiles_show(
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
     """Display the validated configuration and cluster profiles."""
@@ -515,8 +515,8 @@ def config_show(
     console.print(table)
 
 
-@config_app.command("use", no_args_is_help=True)
-def config_use(
+@profiles_app.command("use", no_args_is_help=True)
+def profiles_use(
     profile: Annotated[str, typer.Argument(help="Profile name to set as active.")],
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
@@ -532,8 +532,8 @@ def config_use(
     console.print(f"[green]Active profile set to[/green] [cyan]{profile}[/cyan] ({saved})")
 
 
-@config_app.command("nuke")
-def config_nuke(
+@profiles_app.command("nuke")
+def profiles_nuke(
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
     yes: Annotated[
         bool, typer.Option("--yes", "-y", help="Skip the confirmation prompt.")

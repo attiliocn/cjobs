@@ -19,7 +19,7 @@ EXPECTED_COMMAND_ORDER = [
     "sample",
     "probe",
     "init",
-    "config",
+    "profiles",
     "doctor",
     "version",
     "update",
@@ -72,7 +72,7 @@ def test_completion_options_in_addins_panel() -> None:
     [
         ["gen"],
         ["submit"],
-        ["config", "use"],
+        ["profiles", "use"],
         ["software", "info"],
         ["software", "add"],
         ["software", "source", "add"],
@@ -86,7 +86,7 @@ def test_commands_requiring_args_show_help_when_called_empty(args: list[str]) ->
 
 @pytest.mark.parametrize(
     "args",
-    [["software", "--help"], ["config", "--help"], ["software", "source", "--help"]],
+    [["software", "--help"], ["profiles", "--help"], ["software", "source", "--help"]],
 )
 def test_subcommand_panels_render_commands_before_options(args: list[str]) -> None:
     res = runner.invoke(app, args)

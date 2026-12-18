@@ -59,7 +59,7 @@ MAIN_COMMAND_ORDER: tuple[str, ...] = (
     # Configuration
     "probe",
     "init",
-    "config",
+    "profiles",
     "doctor",
     "version",
     "update",

@@ -69,7 +69,7 @@ cjobs probe --no-compute   # login-node only (skip compute-node job)
 # Or run the interactive wizard and validate environment
 cjobs init
 cjobs doctor
-cjobs config show
+cjobs profiles show
 ```
 
 ### 2. Manage Software, Multi-Source Paths & Cluster Modules (Login Node)

@@ -115,14 +115,14 @@ def test_cli_config_nuke_removes_config_and_temp_file(tmp_path: Path) -> None:
     temp_file = cfg_file.with_suffix(".toml.tmp")
     temp_file.write_text("stale", encoding="utf-8")
 
-    res = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file), "--yes"])
+    res = runner.invoke(app, ["profiles", "nuke", "--config", str(cfg_file), "--yes"])
     assert res.exit_code == 0, res.output
     assert not cfg_file.exists()
     assert not temp_file.exists()
     assert "Removed" in res.output
     assert "Configuration cleared" in res.output
 
-    res_again = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file), "--yes"])
+    res_again = runner.invoke(app, ["profiles", "nuke", "--config", str(cfg_file), "--yes"])
     assert res_again.exit_code == 0, res_again.output
     assert "Nothing to remove" in res_again.output
 
@@ -134,7 +134,7 @@ def test_cli_config_nuke_uses_env_config_path(
     cfg_file.write_text("schema_version = 1\n", encoding="utf-8")
     monkeypatch.setenv("CJOBS_CONFIG", str(cfg_file))
 
-    res = runner.invoke(app, ["config", "nuke", "--yes"])
+    res = runner.invoke(app, ["profiles", "nuke", "--yes"])
     assert res.exit_code == 0, res.output
     assert not cfg_file.exists()
 
@@ -220,11 +220,11 @@ def test_cli_config_nuke_prompts_for_confirmation(tmp_path: Path) -> None:
     cfg_file = tmp_path / "config.toml"
     cfg_file.write_text("schema_version = 1\n", encoding="utf-8")
 
-    res_no = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file)], input="n\n")
+    res_no = runner.invoke(app, ["profiles", "nuke", "--config", str(cfg_file)], input="n\n")
     assert res_no.exit_code == 1
     assert "Aborted" in res_no.output
     assert cfg_file.exists()
 
-    res_yes = runner.invoke(app, ["config", "nuke", "--config", str(cfg_file)], input="y\n")
+    res_yes = runner.invoke(app, ["profiles", "nuke", "--config", str(cfg_file)], input="y\n")
     assert res_yes.exit_code == 0, res_yes.output
     assert not cfg_file.exists()
