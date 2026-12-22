@@ -148,7 +148,11 @@ profiles_app = typer.Typer(
     cls=CommandsFirstGroup,
 )
 software_app = typer.Typer(
-    help="Manage containers, binaries, sources, and cluster modules.",
+    help=(
+        "Manage containers, binaries, sources, and cluster modules.\n\n"
+        "Usage: cj software list \\[target|modules \\[filter]|sources] | "
+        "cj software add artifact|source | cj software sync"
+    ),
     no_args_is_help=True,
     cls=SoftwareGroup,
 )
@@ -707,7 +711,7 @@ def software_list(
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """List aliases/artifacts across sources, or show details for a target.
+    """List artifacts, target details, cluster modules, or configured sources.
 
     With no target, lists registered aliases and every artifact across all sources;
     `cj software list <target>` shows full metadata for one artifact;

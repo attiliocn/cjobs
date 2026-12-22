@@ -118,7 +118,7 @@ class GenGroup(CommandsFirstGroup):
 
 
 class SoftwareGroup(CommandsFirstGroup):
-    """`cj software` group: list, add, sources in this order."""
+    """`cj software` group: list, add, sync in this order."""
 
     command_order = SOFTWARE_COMMAND_ORDER
 

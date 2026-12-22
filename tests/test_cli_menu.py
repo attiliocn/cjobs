@@ -138,6 +138,16 @@ def test_gen_orca_help_panels_and_flags() -> None:
         assert excluded not in out
 
 
+def test_software_help_advertises_list_modes() -> None:
+    res = runner.invoke(app, ["software", "--help"])
+    assert res.exit_code == 0, res.output
+    out = res.output
+    assert "cj software list" in out
+    assert "sources" in out
+    assert "modules" in out
+    assert "List artifacts, target details, cluster modules, or configured" in out
+
+
 def test_gen_software_specific_help_isolation() -> None:
     gaussian = runner.invoke(app, ["gen", "gaussian", "--help"])
     assert gaussian.exit_code == 0, gaussian.output
