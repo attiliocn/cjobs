@@ -132,6 +132,7 @@ def test_cli_probe_default_logfile_and_save_profile(tmp_path: Path, monkeypatch)
         app,
         [
             "probe",
+            "start",
             "--save-profile",
             "localbox",
             "--config",
@@ -155,11 +156,11 @@ def test_cli_probe_default_logfile_and_save_profile(tmp_path: Path, monkeypatch)
     no_file_dir = tmp_path / "clean"
     no_file_dir.mkdir()
     monkeypatch.chdir(no_file_dir)
-    res_nf = runner.invoke(app, ["probe", "--no-file"])
+    res_nf = runner.invoke(app, ["probe", "start", "--no-file"])
     assert res_nf.exit_code == 0, res_nf.output
     assert list(no_file_dir.iterdir()) == []
 
-    res_json = runner.invoke(app, ["probe", "--json"])
+    res_json = runner.invoke(app, ["probe", "start", "--json"])
     assert res_json.exit_code == 0, res_json.output
     data = json.loads(res_json.stdout)
     assert "login" in data
@@ -198,7 +199,7 @@ def test_cli_probe_runs_compute_by_default_when_scheduler_present(
     monkeypatch.setattr("cjobs.cli.probe_login_node", lambda **kw: fake_login)
     monkeypatch.setattr("cjobs.cli.run_compute_probe", _fake_run_compute_probe)
 
-    res = runner.invoke(app, ["probe"])
+    res = runner.invoke(app, ["probe", "start"])
     assert res.exit_code == 0, res.output
     assert called == [True]
     log_text = (tmp_path / "cjobs_probe_headnode.md").read_text(encoding="utf-8")
@@ -207,7 +208,7 @@ def test_cli_probe_runs_compute_by_default_when_scheduler_present(
 
     # --no-compute skips Phase 2 even when a scheduler is present
     called.clear()
-    res_nc = runner.invoke(app, ["probe", "--no-compute", "--no-file"])
+    res_nc = runner.invoke(app, ["probe", "start", "--no-compute", "--no-file"])
     assert res_nc.exit_code == 0, res_nc.output
     assert called == []
 
@@ -216,7 +217,7 @@ def test_cli_probe_runs_compute_by_default_when_scheduler_present(
         raise ComputeProbeError("timed out after 10s (cancelled from queue)")
 
     monkeypatch.setattr("cjobs.cli.run_compute_probe", _failing_probe)
-    res_fb = runner.invoke(app, ["probe", "--timeout", "10", "--json"])
+    res_fb = runner.invoke(app, ["probe", "start", "--timeout", "10", "--json"])
     assert res_fb.exit_code == 0, res_fb.output
     fb_data = json.loads(res_fb.stdout)
     assert fb_data["compute"] is None

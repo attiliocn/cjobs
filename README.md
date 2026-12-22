@@ -30,8 +30,8 @@ uv tool install cjobs
 Updating (compares the installed version with the remote repository and reinstalls through `uv`):
 
 ```bash
-cj update --check   # only report whether a newer version exists
-cj update           # install it
+cj update check   # only report whether a newer version exists
+cj update start   # install it
 ```
 
 Manual update with `uv` (without the built-in updater):
@@ -77,7 +77,7 @@ From any working/test directory:
 ```bash
 mkdir -p ~/local/cjobs && cd ~/local/cjobs
 source /path/to/cjobs/scripts/dev-env.sh
-cjdev init --config "$CJOBS_CONFIG"   # creates ./config.toml on first use
+cjdev init start --config "$CJOBS_CONFIG"   # creates ./config.toml on first use
 cjdev --help
 ```
 
@@ -87,6 +87,8 @@ Exported variables (reset on every `source` call):
 - `CJOBS_DEV_DIR`: current working directory (`$PWD`).
 - `CJOBS_CONFIG`: `$CJOBS_DEV_DIR/config.toml`.
 
+Architecture and CLI design contracts are documented in [`docs/architecture.md`](docs/architecture.md).
+
 ## Quick Start
 
 ### 1. Automated Cluster Mapping, Guided Setup & Validation
@@ -94,13 +96,13 @@ Exported variables (reset on every `source` call):
 ```bash
 # Map cluster structure automatically (login node + compute-node probe by default)
 # Writes ./cjobs_probe_<host>.md with a ready-to-use config.toml snippet
-cjobs probe
-cjobs probe --partition normal --save-profile cloudufscar
-cjobs probe --no-compute   # login-node only (skip compute-node job)
+cjobs probe start
+cjobs probe start --partition normal --save-profile cloudufscar
+cjobs probe start --no-compute   # login-node only (skip compute-node job)
 
 # Or run the interactive wizard and validate environment
-cjobs init
-cjobs doctor
+cjobs init start
+cjobs doctor start
 cjobs profiles show
 ```
 
@@ -130,10 +132,10 @@ Bundled geometries let you build and test a job script in seconds, without
 hand-crafting an input file:
 
 ```bash
-cjobs sample --list                 # available samples, aliases, and licenses
-cjobs sample water                  # writes water27_h2o.xyz into CWD (3 atoms)
-cjobs sample ts --dir inputs        # BHPERI 13ts_1a transition state (9 atoms)
-cjobs sample melatonin --force      # MCONF_1 melatonin global minimum (33 atoms)
+cjobs sample list                 # available samples, aliases, and licenses
+cjobs sample get water              # writes water27_h2o.xyz into CWD (3 atoms)
+cjobs sample get ts --dir inputs    # BHPERI 13ts_1a transition state (9 atoms)
+cjobs sample get melatonin --force  # MCONF_1 melatonin global minimum (33 atoms)
 ```
 
 | Name | File | Atoms | Use |
@@ -147,7 +149,7 @@ overwrites an existing file. Typical flow on a login node:
 
 ```bash
 mkdir -p smoke && cd smoke
-cjobs sample ts
+cjobs sample get ts
 cjobs gen orca bhperi_13ts_1a.xyz --artifact orca611 --mode single -c 4 -t 1
 ```
 

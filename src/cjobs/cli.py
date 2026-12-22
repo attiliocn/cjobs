@@ -98,6 +98,31 @@ gen_app = typer.Typer(
     no_args_is_help=True,
     cls=GenGroup,
 )
+probe_app = typer.Typer(
+    help="Map cluster structure and write diagnostic reports.",
+    no_args_is_help=True,
+    cls=CommandsFirstGroup,
+)
+init_app = typer.Typer(
+    help="Create or update a cjobs cluster profile.",
+    no_args_is_help=True,
+    cls=CommandsFirstGroup,
+)
+update_app = typer.Typer(
+    help="Check for or install cjobs updates via uv.",
+    no_args_is_help=True,
+    cls=CommandsFirstGroup,
+)
+doctor_app = typer.Typer(
+    help="Validate cjobs configuration and login-node environment.",
+    no_args_is_help=True,
+    cls=CommandsFirstGroup,
+)
+sample_app = typer.Typer(
+    help="List or write ready-to-run sample XYZ inputs.",
+    no_args_is_help=True,
+    cls=CommandsFirstGroup,
+)
 profiles_app = typer.Typer(
     help="Inspect and manage cjobs cluster profiles.",
     no_args_is_help=True,
@@ -115,6 +140,11 @@ software_add_app = typer.Typer(
 )
 software_app.add_typer(software_add_app, name="add")
 app.add_typer(gen_app, name="gen", rich_help_panel=PANEL_EXECUTION)
+app.add_typer(probe_app, name="probe", rich_help_panel=PANEL_CONFIG)
+app.add_typer(init_app, name="init", rich_help_panel=PANEL_CONFIG)
+app.add_typer(update_app, name="update", rich_help_panel=PANEL_CONFIG)
+app.add_typer(doctor_app, name="doctor", rich_help_panel=PANEL_CONFIG)
+app.add_typer(sample_app, name="sample", rich_help_panel=PANEL_ENVIRONMENT)
 app.add_typer(profiles_app, name="profiles", rich_help_panel=PANEL_CONFIG)
 app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
 
@@ -203,22 +233,28 @@ def main(
         raise typer.Exit()
 
 
-@app.command(rich_help_panel=PANEL_CONFIG)
-def update(
-    check: Annotated[
-        bool,
-        typer.Option("--check", help="Only check for a newer version; do not install."),
-    ] = False,
+@update_app.command("check")
+def update_check(
     ref: Annotated[
         str,
         typer.Option("--ref", help="Git branch/tag of the repository to compare against."),
     ] = DEFAULT_REF,
 ) -> None:
-    """Check for a newer cjobs version and install it through uv when available.
+    """Check whether a newer cjobs version is available without installing."""
+    code = _run_update(check_only=True, ref=ref)
+    if code != 0:
+        raise typer.Exit(code=code)
 
-    With no options, installs the update when one is available (--check only reports it).
-    """
-    code = _run_update(check_only=check, ref=ref)
+
+@update_app.command("start")
+def update_start(
+    ref: Annotated[
+        str,
+        typer.Option("--ref", help="Git branch/tag of the repository to compare against."),
+    ] = DEFAULT_REF,
+) -> None:
+    """Check for a newer cjobs version and install it through uv when available."""
+    code = _run_update(check_only=False, ref=ref)
     if code != 0:
         raise typer.Exit(code=code)
 
@@ -229,8 +265,8 @@ def version_cmd() -> None:
     console.print(f"cjobs {__version__}")
 
 
-@app.command(rich_help_panel=PANEL_CONFIG)
-def init(
+@init_app.command("start")
+def init_start(
     profile: Annotated[
         str, typer.Option("--profile", "-p", help="Cluster profile name.")
     ] = "default",
@@ -258,11 +294,11 @@ def init(
     console.print(
         f"[green]Configuration saved:[/green] {saved} (active profile: [cyan]{cfg.active_profile}[/cyan])"
     )
-    console.print("Run [bold]cjobs doctor[/bold] to validate your environment.")
+    console.print("Run [bold]cjobs doctor start[/bold] to validate your environment.")
 
 
-@app.command(rich_help_panel=PANEL_CONFIG)
-def doctor(
+@doctor_app.command("start")
+def doctor_start(
     profile: Annotated[
         str | None, typer.Option("--profile", "-p", help="Cluster profile to validate.")
     ] = None,
@@ -302,8 +338,8 @@ def doctor(
         raise typer.Exit(code=1)
 
 
-@app.command(rich_help_panel=PANEL_CONFIG)
-def probe(
+@probe_app.command("start")
+def probe_start(
     compute: Annotated[
         bool,
         typer.Option(
@@ -1120,11 +1156,26 @@ def _run_gen_or_submit(
         console.print(f"[green]Submitted ({backend.submit_cmd}):[/green] {proc.stdout.strip()}")
 
 
-@app.command("sample", rich_help_panel=PANEL_ENVIRONMENT)
-def sample_cmd(
+@sample_app.command("list")
+def sample_list() -> None:
+    """List bundled sample XYZ inputs, aliases, and license attribution."""
+    table = Table(title="Bundled samples", box=box.SQUARE)
+    table.add_column("Name", style="cyan", no_wrap=True)
+    table.add_column("File", style="green", no_wrap=True)
+    table.add_column("Atoms", justify="right")
+    table.add_column("Description")
+    for sample in list_samples():
+        table.add_row(sample.key, sample.filename, str(sample.atoms), sample.summary)
+    console.print(table)
+    console.print(f"[dim]{attribution_note()}[/dim]")
+    console.print("Usage: [bold]cj sample get <name>[/bold]  (aliases: h2o, bhperi, mconf).")
+
+
+@sample_app.command("get", no_args_is_help=True)
+def sample_get(
     name: Annotated[
         str | None,
-        typer.Argument(help="Sample to write: water, ts, or melatonin (see --list)."),
+        typer.Argument(help="Sample to write: water, ts, or melatonin (see 'cj sample list')."),
     ] = None,
     directory: Annotated[
         Path, typer.Option("--dir", "-d", help="Destination directory (defaults to CWD).")
@@ -1133,33 +1184,8 @@ def sample_cmd(
         bool, typer.Option("--force", "-f", help="Overwrite an existing file.")
     ] = False,
     every: Annotated[bool, typer.Option("--all", help="Write every sample.")] = False,
-    show_list: Annotated[
-        bool,
-        typer.Option(
-            "--list", help="Show available samples and exit (default when no sample is given)."
-        ),
-    ] = False,
 ) -> None:
-    """Write a ready-to-run sample XYZ into the current directory.
-
-    With no sample given, lists the bundled samples (same as --list).
-    Skips hand-crafted input files when smoke-testing on the cluster:
-    `cj sample water && cj gen orca water27_h2o.xyz ...`.
-    """
-    if show_list or (name is None and not every):
-        table = Table(title="Bundled samples", box=box.SQUARE)
-        table.add_column("Name", style="cyan", no_wrap=True)
-        table.add_column("File", style="green", no_wrap=True)
-        table.add_column("Atoms", justify="right")
-        table.add_column("Description")
-        for sample in list_samples():
-            table.add_row(sample.key, sample.filename, str(sample.atoms), sample.summary)
-        console.print(table)
-        console.print(f"[dim]{attribution_note()}[/dim]")
-        if name is None and not every:
-            console.print("Usage: [bold]cj sample <name>[/bold]  (aliases: h2o, bhperi, mconf).")
-        return
-
+    """Write a ready-to-run sample XYZ into the target directory."""
     selected = list_samples() if every else (resolve_sample(name or ""),)
     for sample in selected:
         try:

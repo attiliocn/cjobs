@@ -87,7 +87,7 @@ def test_cli_update_check_reports_without_installing(monkeypatch) -> None:
     called: list[str] = []
     monkeypatch.setattr("cjobs.cli.perform_update", lambda ref: called.append(ref) or 0)
 
-    res = runner.invoke(app, ["update", "--check"])
+    res = runner.invoke(app, ["update", "check"])
     assert res.exit_code == 0, res.output
     assert "Update available" in res.output
     assert called == []
@@ -100,7 +100,7 @@ def test_cli_update_installs_when_newer(monkeypatch) -> None:
     called: list[str] = []
     monkeypatch.setattr("cjobs.cli.perform_update", lambda ref: called.append(ref) or 0)
 
-    res = runner.invoke(app, ["update"])
+    res = runner.invoke(app, ["update", "start"])
     assert res.exit_code == 0, res.output
     assert called == ["refactor"]
     assert "Update completed" in res.output
@@ -110,7 +110,7 @@ def test_cli_update_up_to_date_and_offline(monkeypatch) -> None:
     monkeypatch.setattr(
         "cjobs.cli.check_for_update", lambda ref: UpdateStatus(__version__, __version__, ref)
     )
-    res = runner.invoke(app, ["update"])
+    res = runner.invoke(app, ["update", "start"])
     assert res.exit_code == 0, res.output
     assert "up to date" in res.output
 
@@ -118,7 +118,7 @@ def test_cli_update_up_to_date_and_offline(monkeypatch) -> None:
         raise UpdateError("Could not reach host")
 
     monkeypatch.setattr("cjobs.cli.check_for_update", _offline)
-    res_off = runner.invoke(app, ["update", "--check"])
+    res_off = runner.invoke(app, ["update", "check"])
     assert res_off.exit_code == 1
 
 

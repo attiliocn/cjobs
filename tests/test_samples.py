@@ -60,7 +60,7 @@ def test_write_sample_refuses_overwrite_without_force(tmp_path: Path) -> None:
 
 
 def test_cli_list_shows_every_sample() -> None:
-    res = runner.invoke(app, ["sample", "--list"])
+    res = runner.invoke(app, ["sample", "list"])
     assert res.exit_code == 0, res.stdout
     for sample in list_samples():
         assert sample.key in res.stdout
@@ -68,17 +68,17 @@ def test_cli_list_shows_every_sample() -> None:
     assert "CC-BY-4.0" in res.stdout
 
 
-def test_cli_help_documents_no_arg_default() -> None:
+def test_cli_help_lists_subcommands() -> None:
     res = runner.invoke(app, ["sample", "--help"])
     assert res.exit_code == 0, res.stdout
     out = " ".join(res.output.replace("│", " ").split())
-    assert "With no sample given, lists the bundled samples" in out
-    assert "default when no sample is given" in out
+    assert "list" in out
+    assert "get" in out
 
 
 def test_cli_writes_sample_into_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    res = runner.invoke(app, ["sample", "melatonin"])
+    res = runner.invoke(app, ["sample", "get", "melatonin"])
     assert res.exit_code == 0, res.stdout
     target = tmp_path / "mconf_1_melatonin.xyz"
     assert target.exists()
@@ -87,20 +87,20 @@ def test_cli_writes_sample_into_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 def test_cli_honours_dir_option(tmp_path: Path) -> None:
     destination = tmp_path / "inputs"
-    res = runner.invoke(app, ["sample", "ts", "--dir", str(destination)])
+    res = runner.invoke(app, ["sample", "get", "ts", "--dir", str(destination)])
     assert res.exit_code == 0, res.stdout
     assert (destination / "bhperi_13ts_1a.xyz").exists()
 
 
 def test_cli_all_writes_three_samples(tmp_path: Path) -> None:
-    res = runner.invoke(app, ["sample", "--all", "--dir", str(tmp_path)])
+    res = runner.invoke(app, ["sample", "get", "--all", "--dir", str(tmp_path)])
     assert res.exit_code == 0, res.stdout
     assert len(list(tmp_path.glob("*.xyz"))) == 3
 
 
 def test_cli_existing_file_fails_without_force(tmp_path: Path) -> None:
-    runner.invoke(app, ["sample", "water", "--dir", str(tmp_path)])
-    res = runner.invoke(app, ["sample", "water", "--dir", str(tmp_path)])
+    runner.invoke(app, ["sample", "get", "water", "--dir", str(tmp_path)])
+    res = runner.invoke(app, ["sample", "get", "water", "--dir", str(tmp_path)])
     assert res.exit_code == 1
-    res_force = runner.invoke(app, ["sample", "water", "--dir", str(tmp_path), "--force"])
+    res_force = runner.invoke(app, ["sample", "get", "water", "--dir", str(tmp_path), "--force"])
     assert res_force.exit_code == 0, res_force.stdout
