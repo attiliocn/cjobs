@@ -158,6 +158,10 @@ def build_probe_report(
                 f"Container runtime '{c_res.container_runtime}' failed '--version' on {part_label} ({c_res.hostname}): "
                 f"{c_res.container_error}"
             )
+        if c_res.gpu_error:
+            notes.append(
+                f"nvidia-smi failed on {part_label} ({c_res.hostname}): {c_res.gpu_error}"
+            )
         if c_res.home_writable is False:
             notes.append(f"HOME was not writable on {part_label} ({c_res.hostname}).")
         if c_res.submit_dir_writable is False:
@@ -360,6 +364,10 @@ def render_markdown_report(
                     f"- **`$TMPDIR`:** `{c.tmpdir or 'unset'}` | **`ulimit -s`:** `{c.ulimit_stack}`",
                 ]
             )
+            if c.gpus:
+                lines.append(f"- **GPUs (`nvidia-smi`):** `{c.gpus}`")
+            if c.gpu_error:
+                lines.append(f"- **GPU check error:** `{c.gpu_error}`")
             if c.container_error:
                 lines.append(f"- **Container runtime error:** `{c.container_error}`")
             lines.append("")

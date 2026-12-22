@@ -388,3 +388,39 @@ def test_parse_compute_probe_output_strips_ansi_codes() -> None:
     parsed = parse_compute_probe_output(raw, partition="cpu")
     assert parsed.container_error == "WARNING: unknown userid 4016 FATAL: failed"
     assert "\x1b[" not in parsed.container_error
+
+
+def test_probe_gpu_request_and_parsing(tmp_path: Path) -> None:
+    out_file = tmp_path / "probe.out"
+    cpu_script = render_compute_probe_script(
+        scheduler="slurm",
+        output_file=out_file,
+        sentinel_name=".s",
+        partition="cpu",
+        request_gpu=False,
+    )
+    gpu_script = render_compute_probe_script(
+        scheduler="slurm",
+        output_file=out_file,
+        sentinel_name=".s",
+        partition="gpu",
+        request_gpu=True,
+    )
+    assert "#SBATCH --gres=gpu:1" not in cpu_script
+    assert "#SBATCH --gres=gpu:1" in gpu_script
+    assert "nvidia-smi" in gpu_script
+
+    parsed = parse_compute_probe_output(
+        "HOSTNAME=mcurie07\n"
+        "GPUS=NVIDIA A100-SXM4-40GB, 40960 MiB, 550.54.15\n"
+        "GPU_ERROR=\n",
+        partition="gpu",
+    )
+    assert parsed.gpus == "NVIDIA A100-SXM4-40GB, 40960 MiB, 550.54.15"
+    assert parsed.gpu_error == ""
+
+    login = LoginNodeInfo(hostname="mcurie00", scheduler="slurm")
+    report = build_probe_report(login, compute_partitions=[parsed])
+    md = render_markdown_report(report)
+    assert "GPUs (`nvidia-smi`)" in md
+    assert "NVIDIA A100-SXM4-40GB" in md

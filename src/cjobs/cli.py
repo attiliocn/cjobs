@@ -441,9 +441,11 @@ def probe_start(
             else:
                 target_partitions = [None]
 
+            part_gres_map = {p.name: p.gres for p in login_info.partitions}
             total_parts = len(target_partitions)
             for idx, part_name in enumerate(target_partitions, start=1):
                 part_desc = part_name or "default"
+                has_gpu = bool(part_name and "gpu" in part_gres_map.get(part_name, "").lower())
                 idle_note = ""
                 if scheduler == "slurm" and part_name:
                     idle_cpus = get_slurm_partition_idle_cpus(part_name)
@@ -456,10 +458,11 @@ def probe_start(
                         continue
                     if idle_cpus is not None:
                         idle_note = f", idle_cpus={idle_cpus}"
+                gpu_note = ", gres=gpu:1" if (scheduler == "slurm" and has_gpu) else ""
                 err_console.print(
                     f"[cyan]Running compute-node probe[/cyan] "
                     f"[{idx}/{total_parts}] (scheduler={scheduler}, partition={part_desc}"
-                    f"{idle_note}, scratch={scratch_dir}, timeout={timeout}s)..."
+                    f"{idle_note}{gpu_note}, scratch={scratch_dir}, timeout={timeout}s)..."
                 )
                 try:
                     res_part = run_compute_probe(
@@ -467,6 +470,7 @@ def probe_start(
                         work_dir=Path.cwd(),
                         scratch_base=scratch_dir,
                         partition=part_name,
+                        request_gpu=(scheduler == "slurm" and has_gpu),
                         timeout_seconds=timeout,
                         on_status=lambda msg: err_console.print(f"[dim]{msg}[/dim]"),
                     )

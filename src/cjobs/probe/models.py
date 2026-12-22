@@ -79,6 +79,8 @@ class ComputeProbeInfo(BaseModel):
     container_runtime: ContainerRuntime = "none"
     container_version: str = ""
     container_error: str = ""
+    gpus: str = ""
+    gpu_error: str = ""
     outbound_internet: bool | None = None
     ulimit_stack: str = ""
     uid: str = ""

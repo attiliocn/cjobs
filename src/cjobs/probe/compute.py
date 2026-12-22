@@ -29,6 +29,7 @@ def render_compute_probe_script(
     scratch_base: str = "/scratch/$USER",
     partition: str | None = None,
     module_load: list[str] | None = None,
+    request_gpu: bool = False,
 ) -> str:
     """Render a minimal, self-contained Bash probe script for a compute node."""
     lines: list[str] = ["#!/bin/bash"]
@@ -46,6 +47,8 @@ def render_compute_probe_script(
         )
         if partition:
             lines.append(f"#SBATCH --partition={partition}")
+        if request_gpu:
+            lines.append("#SBATCH --gres=gpu:1")
     else:
         lines.extend(
             [
@@ -99,6 +102,16 @@ def render_compute_probe_script(
             'CT_VERSION="$(printf \'%s\' "$CT_VERSION" | tr \'\\n\\r\' \'  \')"',
             'CT_ERROR="$(printf \'%s\' "$CT_ERROR" | tr \'\\n\\r\' \'  \')"',
             "",
+            'GPUS_VAL=""',
+            'GPU_ERROR=""',
+            "if command -v nvidia-smi >/dev/null 2>&1; then",
+            '    if GPU_RAW="$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>&1)"; then',
+            '        GPUS_VAL="$(printf \'%s\' "$GPU_RAW" | tr \'\\n\\r\' \'; \' | sed \'s/[; ]*$//\')"',
+            "    else",
+            '        GPU_ERROR="$(printf \'%s\' "$GPU_RAW" | tr \'\\n\\r\' \'  \')"',
+            "    fi",
+            "fi",
+            "",
             'UID_VAL="$(id -u 2>/dev/null || echo "")"',
             'GID_VAL="$(id -g 2>/dev/null || echo "")"',
             'ENV_USER="${USER:-}"',
@@ -140,6 +153,8 @@ def render_compute_probe_script(
             "CONTAINER_RUNTIME=$CT_RUNTIME",
             "CONTAINER_VERSION=$CT_VERSION",
             "CONTAINER_ERROR=$CT_ERROR",
+            "GPUS=$GPUS_VAL",
+            "GPU_ERROR=$GPU_ERROR",
             "UID=$UID_VAL",
             "GID=$GID_VAL",
             "ENV_USER=$ENV_USER",
@@ -257,6 +272,8 @@ def parse_compute_probe_output(
         container_runtime=rt,
         container_version=_strip_ansi(kv.get("CONTAINER_VERSION", "")),
         container_error=_strip_ansi(kv.get("CONTAINER_ERROR", "")),
+        gpus=_strip_ansi(kv.get("GPUS", "")),
+        gpu_error=_strip_ansi(kv.get("GPU_ERROR", "")),
         outbound_internet=inet,
         ulimit_stack=kv.get("ULIMIT_STACK", ""),
         uid=kv.get("UID", ""),
@@ -311,6 +328,7 @@ def run_compute_probe(
     scratch_base: str = "/scratch/$USER",
     partition: str | None = None,
     module_load: list[str] | None = None,
+    request_gpu: bool = False,
     timeout_seconds: int = 60,
     on_status: Callable[[str], None] | None = None,
 ) -> ComputeProbeInfo:
@@ -337,6 +355,7 @@ def run_compute_probe(
         scratch_base=scratch_base,
         partition=partition,
         module_load=module_load,
+        request_gpu=request_gpu,
     )
     script_path.write_text(script_text, encoding="utf-8")
     script_path.chmod(0o755)
