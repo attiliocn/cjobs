@@ -19,6 +19,7 @@ from cjobs.software.recipes import get_recipe
 
 JobMode = Literal["single", "array", "sequential"]
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class GenerationError(ValueError):
@@ -45,6 +46,23 @@ class JobSpec:
     additional_files: list[tuple[str, str]] = field(default_factory=list)
     additional_dirs: list[str] = field(default_factory=list)
     scheduler_options: list[str] = field(default_factory=list)
+    env_vars: dict[str, str] = field(default_factory=dict)
+    use_input: bool = False
+
+
+def parse_env_var(raw: str) -> tuple[str, str]:
+    """Parse and validate a KEY=VALUE string for `--env`."""
+    if "\n" in raw or "\r" in raw or "\x00" in raw:
+        raise GenerationError("Invalid --env entry: must not contain newlines or NUL characters.")
+    if "=" not in raw:
+        raise GenerationError(f"Invalid --env entry '{raw}': expected KEY=VALUE format.")
+    key, value = raw.split("=", 1)
+    key = key.strip()
+    if not _SAFE_ENV_KEY_RE.match(key):
+        raise GenerationError(
+            f"Invalid --env variable name '{key}': use only letters, digits, and '_'."
+        )
+    return key, value
 
 
 def validate_scheduler_option(raw: str) -> str:
@@ -127,6 +145,13 @@ def _validate_spec(spec: JobSpec) -> None:
     for dname in spec.additional_dirs:
         if not dname.strip() or "\n" in dname or "\r" in dname or "\x00" in dname:
             raise GenerationError(f"Invalid directory name for --send-dir: '{dname}'.")
+    for env_key, env_val in spec.env_vars.items():
+        if not _SAFE_ENV_KEY_RE.match(env_key):
+            raise GenerationError(f"Invalid environment variable name: '{env_key}'.")
+        if "\n" in env_val or "\r" in env_val or "\x00" in env_val:
+            raise GenerationError(
+                f"Invalid value for environment variable '{env_key}': must not contain newlines or NUL."
+            )
 
 
 def _write_csv(csv_path: Path, input_names: list[str]) -> None:
@@ -155,6 +180,8 @@ def generate_jobs(spec: JobSpec, *, write_files: bool = True) -> GeneratedBatch:
         invoke_mode=spec.artifact.invoke_mode,
         extra_flags=spec.extra_flags,
         standalone=spec.standalone,
+        num_threads=num_threads,
+        use_input=spec.use_input,
     )
 
     base_context = {
@@ -181,6 +208,7 @@ def generate_jobs(spec: JobSpec, *, write_files: bool = True) -> GeneratedBatch:
         "additional_files": list(spec.additional_files),
         "additional_dirs": [d.strip().rstrip("/") for d in spec.additional_dirs],
         "scheduler_options": [validate_scheduler_option(opt) for opt in spec.scheduler_options],
+        "env_vars": dict(spec.env_vars),
         "needs_gauss_scrdir": recipe.needs_gauss_scrdir,
         "num_threads": num_threads,
         "mpi_single_threaded": recipe.mpi_single_threaded,

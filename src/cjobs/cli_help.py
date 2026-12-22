@@ -51,8 +51,10 @@ PANEL_GEN_JOB = "Job"
 PANEL_GEN_RESOURCES = "Resources"
 PANEL_GEN_SCHEDULER = "Scheduler Options"
 PANEL_GEN_SUPPORT = "Supporting files"
+PANEL_GEN_ENV = "Environment"
 PANEL_GEN_ORCA = "ORCA"
 PANEL_GEN_XTB = "xTB"
+PANEL_GEN_GXTB = "g-xTB"
 PANEL_GEN_CREST = "CREST"
 
 # Order of the top-level commands across all panels (Typer preserves the order
@@ -72,7 +74,7 @@ MAIN_COMMAND_ORDER: tuple[str, ...] = (
     "update",
 )
 
-GEN_COMMAND_ORDER: tuple[str, ...] = ("orca", "gaussian", "xtb", "crest")
+GEN_COMMAND_ORDER: tuple[str, ...] = ("orca", "gaussian", "xtb", "crest", "gxtb")
 SOFTWARE_COMMAND_ORDER: tuple[str, ...] = ("list", "add", "sync")
 
 class CommandsFirstGroup(TyperGroup):
@@ -110,7 +112,7 @@ class CjobsMainGroup(CommandsFirstGroup):
 
 
 class GenGroup(CommandsFirstGroup):
-    """`cj gen` group: orca, gaussian, xtb, crest in this order."""
+    """`cj gen` group: orca, gaussian, xtb, crest, gxtb in this order."""
 
     command_order = GEN_COMMAND_ORDER
 

@@ -25,6 +25,8 @@ from cjobs.cli_help import (
     PANEL_ENVIRONMENT,
     PANEL_EXECUTION,
     PANEL_GEN_CREST,
+    PANEL_GEN_ENV,
+    PANEL_GEN_GXTB,
     PANEL_GEN_JOB,
     PANEL_GEN_ORCA,
     PANEL_GEN_RESOURCES,
@@ -50,7 +52,7 @@ from cjobs.config import (
 from cjobs.config.models import SoftwareKind
 from cjobs.config.wizard import run_init_wizard
 from cjobs.generator import GenerationError, JobSpec, generate_jobs
-from cjobs.generator.builder import JobMode
+from cjobs.generator.builder import JobMode, parse_env_var
 from cjobs.parsers.orca import OrcaParseError, natural_sort_key, validate_orca_batch
 from cjobs.probe import (
     ComputeProbeError,
@@ -71,6 +73,7 @@ from cjobs.samples import (
 )
 from cjobs.schedulers import get_scheduler_backend
 from cjobs.software import (
+    ResolvedArtifact,
     SoftwareError,
     add_software_source,
     get_recipe,
@@ -925,7 +928,7 @@ def software_add_source(
 @software_add_app.command("artifact", no_args_is_help=True)
 def software_add_artifact(
     alias: Annotated[str, typer.Argument(help="Short alias (e.g. orca611, g16).")],
-    software: Annotated[str, typer.Argument(help="Recipe name: orca, gaussian, xtb, or crest.")],
+    software: Annotated[str, typer.Argument(help="Recipe name: orca, gaussian, xtb, crest, or gxtb.")],
     path: Annotated[
         str, typer.Argument(help="Filename in software_dir or absolute path in $HOME.")
     ],
@@ -1011,6 +1014,73 @@ def _resolve_inputs(software: str, raw_inputs: list[Path] | None, work_dir: Path
     return discovered
 
 
+def _build_env_map(
+    software: str,
+    raw_env_vars: list[str] | None,
+    *,
+    xtb_version: str | None,
+    crest_version: str | None,
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Build job environment exports from --env and explicit software version flags."""
+    env_map: dict[str, str] = {}
+    for raw in raw_env_vars or []:
+        key, value = parse_env_var(raw)
+        env_map[key] = value
+
+    explicit: list[tuple[str, str]] = []
+    if xtb_version is not None:
+        if software == "orca":
+            env_key = "ORCA_XTB_VERSION"
+        elif software in ("xtb", "crest"):
+            env_key = "XTB_VERSION"
+        else:
+            raise GenerationError(f"--xtb-version is not applicable to '{software}'.")
+        prior = env_map.get(env_key)
+        if prior is not None and prior != xtb_version:
+            raise GenerationError(
+                f"Conflicting values for {env_key}: --env sets '{prior}', "
+                f"--xtb-version sets '{xtb_version}'."
+            )
+        env_map[env_key] = xtb_version
+        explicit.append(("xtb", env_key))
+
+    if crest_version is not None:
+        if software != "crest":
+            raise GenerationError(f"--crest-version is not applicable to '{software}'.")
+        prior = env_map.get("CREST_VERSION")
+        if prior is not None and prior != crest_version:
+            raise GenerationError(
+                f"Conflicting values for CREST_VERSION: --env sets '{prior}', "
+                f"--crest-version sets '{crest_version}'."
+            )
+        env_map["CREST_VERSION"] = crest_version
+        explicit.append(("crest", "CREST_VERSION"))
+
+    return env_map, explicit
+
+
+def _validate_version_selection(
+    artifact: ResolvedArtifact,
+    explicit: list[tuple[str, str]],
+    env_map: dict[str, str],
+) -> None:
+    """Validate explicit version selections against container sidecar `[[tools]]`."""
+    metadata = artifact.metadata
+    if metadata is None:
+        return
+    for tool, env_key in explicit:
+        available = metadata.tool_versions(tool)
+        if not available:
+            continue
+        requested = env_map[env_key]
+        normalized = {version.strip().lower() for version in available}
+        if requested.strip().lower() not in normalized:
+            raise GenerationError(
+                f"{tool} version '{requested}' is not available in artifact '{metadata.id}' "
+                f"(available: {', '.join(available)})."
+            )
+
+
 def _run_gen_or_submit(
     *,
     do_submit: bool,
@@ -1031,6 +1101,9 @@ def _run_gen_or_submit(
     send_dir: list[str] | None,
     use_input: bool,
     use_reference: bool,
+    env_vars: list[str] | None,
+    xtb_version: str | None,
+    crest_version: str | None,
     dry_run: bool,
     profile: str | None,
     config_path: Path | None,
@@ -1045,6 +1118,12 @@ def _run_gen_or_submit(
         cfg = load_config(config_path)
         active_name, prof = cfg.get_profile(profile)
         recipe = get_recipe(software)
+        env_map, explicit_versions = _build_env_map(
+            recipe.name,
+            env_vars,
+            xtb_version=xtb_version,
+            crest_version=crest_version,
+        )
         chosen_artifact = artifact or prof.default_artifacts.get(recipe.name)
         if not chosen_artifact:
             valid_ids = _valid_artifact_ids(cfg, prof, recipe.name)
@@ -1067,6 +1146,7 @@ def _run_gen_or_submit(
             expected_software=recipe.name,
             require_exists=True,
         )
+        _validate_version_selection(resolved_artifact, explicit_versions, env_map)
         input_paths = _resolve_inputs(recipe.name, inputs, work_dir)
         if not input_paths:
             raise GenerationError(
@@ -1151,6 +1231,8 @@ def _run_gen_or_submit(
             additional_files=extra_files,
             additional_dirs=list(send_dir or []),
             scheduler_options=list(scheduler_options or []),
+            env_vars=env_map,
+            use_input=use_input,
         )
         existing_controls: list[Path] = []
         if not dry_run:
@@ -1366,6 +1448,14 @@ GenSendDirOpt = Annotated[
         rich_help_panel=PANEL_GEN_SUPPORT,
     ),
 ]
+GenEnvOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--env",
+        help="Export KEY=VALUE in the job environment (repeatable).",
+        rich_help_panel=PANEL_GEN_ENV,
+    ),
+]
 GenProfileOpt = Annotated[
     str | None,
     typer.Option(
@@ -1408,6 +1498,7 @@ def gen_orca_cmd(
     scheduler_options: GenSchedulerOptionsOpt = None,
     send_files: GenSendFilesOpt = None,
     send_dir: GenSendDirOpt = None,
+    env_vars: GenEnvOpt = None,
     profile: GenProfileOpt = None,
     config_path: GenConfigOpt = None,
     mem_surplus: Annotated[
@@ -1415,6 +1506,17 @@ def gen_orca_cmd(
         typer.Option(
             "--mem-surplus",
             help="RAM multiplier above nprocs * %maxcore (default 2.0; mutually exclusive with --mem-gb).",
+            rich_help_panel=PANEL_GEN_ORCA,
+        ),
+    ] = None,
+    xtb_version: Annotated[
+        str | None,
+        typer.Option(
+            "--xtb-version",
+            help=(
+                "xTB version used by ORCA's otool_xtb (exports ORCA_XTB_VERSION; "
+                "validated against container metadata when available)."
+            ),
             rich_help_panel=PANEL_GEN_ORCA,
         ),
     ] = None,
@@ -1439,6 +1541,9 @@ def gen_orca_cmd(
         send_dir=send_dir,
         use_input=False,
         use_reference=False,
+        env_vars=env_vars,
+        xtb_version=xtb_version,
+        crest_version=None,
         dry_run=dry_run,
         profile=profile,
         config_path=config_path,
@@ -1460,6 +1565,7 @@ def gen_gaussian_cmd(
     scheduler_options: GenSchedulerOptionsOpt = None,
     send_files: GenSendFilesOpt = None,
     send_dir: GenSendDirOpt = None,
+    env_vars: GenEnvOpt = None,
     profile: GenProfileOpt = None,
     config_path: GenConfigOpt = None,
 ) -> None:
@@ -1483,6 +1589,9 @@ def gen_gaussian_cmd(
         send_dir=send_dir,
         use_input=False,
         use_reference=False,
+        env_vars=env_vars,
+        xtb_version=None,
+        crest_version=None,
         dry_run=dry_run,
         profile=profile,
         config_path=config_path,
@@ -1504,6 +1613,7 @@ def gen_xtb_cmd(
     scheduler_options: GenSchedulerOptionsOpt = None,
     send_files: GenSendFilesOpt = None,
     send_dir: GenSendDirOpt = None,
+    env_vars: GenEnvOpt = None,
     profile: GenProfileOpt = None,
     config_path: GenConfigOpt = None,
     flags: Annotated[
@@ -1515,11 +1625,26 @@ def gen_xtb_cmd(
             rich_help_panel=PANEL_GEN_XTB,
         ),
     ] = "",
+    xtb_version: Annotated[
+        str | None,
+        typer.Option(
+            "--xtb-version",
+            help=(
+                "xTB version to run (exports XTB_VERSION; validated against container "
+                "metadata when available)."
+            ),
+            rich_help_panel=PANEL_GEN_XTB,
+        ),
+    ] = None,
     use_input: Annotated[
         bool,
         typer.Option(
             "--use-input",
-            help="Stage <basename>.inp as xtb.inp.",
+            help=(
+                "Stage <basename>.inp as xtb.inp (xTB default input filename) and add "
+                "--input xtb.inp unless already in --flags; the staged name is standard, "
+                "so the same input can be shared across N geometries."
+            ),
             rich_help_panel=PANEL_GEN_XTB,
         ),
     ] = False,
@@ -1544,6 +1669,9 @@ def gen_xtb_cmd(
         send_dir=send_dir,
         use_input=use_input,
         use_reference=False,
+        env_vars=env_vars,
+        xtb_version=xtb_version,
+        crest_version=None,
         dry_run=dry_run,
         profile=profile,
         config_path=config_path,
@@ -1565,6 +1693,7 @@ def gen_crest_cmd(
     scheduler_options: GenSchedulerOptionsOpt = None,
     send_files: GenSendFilesOpt = None,
     send_dir: GenSendDirOpt = None,
+    env_vars: GenEnvOpt = None,
     profile: GenProfileOpt = None,
     config_path: GenConfigOpt = None,
     flags: Annotated[
@@ -1576,6 +1705,28 @@ def gen_crest_cmd(
             rich_help_panel=PANEL_GEN_CREST,
         ),
     ] = "",
+    xtb_version: Annotated[
+        str | None,
+        typer.Option(
+            "--xtb-version",
+            help=(
+                "xTB version called by CREST (exports XTB_VERSION; validated against "
+                "container metadata when available)."
+            ),
+            rich_help_panel=PANEL_GEN_CREST,
+        ),
+    ] = None,
+    crest_version: Annotated[
+        str | None,
+        typer.Option(
+            "--crest-version",
+            help=(
+                "CREST version to run (exports CREST_VERSION; validated against container "
+                "metadata when available)."
+            ),
+            rich_help_panel=PANEL_GEN_CREST,
+        ),
+    ] = None,
     standalone: Annotated[
         bool,
         typer.Option(
@@ -1588,7 +1739,11 @@ def gen_crest_cmd(
         bool,
         typer.Option(
             "--use-input",
-            help="Stage <basename>.inp as crest.inp.",
+            help=(
+                "Stage <basename>.inp as crest.inp (CREST default input filename) and add "
+                "--cinp crest.inp unless already in --flags; the staged name is standard, "
+                "so the same input can be shared across N geometries."
+            ),
             rich_help_panel=PANEL_GEN_CREST,
         ),
     ] = False,
@@ -1596,7 +1751,10 @@ def gen_crest_cmd(
         bool,
         typer.Option(
             "--use-reference",
-            help="Stage <basename>.ref as coord.ref.",
+            help=(
+                "Stage <basename>.ref as coord.ref (CREST default reference filename); "
+                "the standard name lets the same reference be shared across geometries."
+            ),
             rich_help_panel=PANEL_GEN_CREST,
         ),
     ] = False,
@@ -1621,6 +1779,66 @@ def gen_crest_cmd(
         send_dir=send_dir,
         use_input=use_input,
         use_reference=use_reference,
+        env_vars=env_vars,
+        xtb_version=xtb_version,
+        crest_version=crest_version,
+        dry_run=dry_run,
+        profile=profile,
+        config_path=config_path,
+    )
+
+
+@gen_app.command("gxtb", no_args_is_help=True)
+def gen_gxtb_cmd(
+    inputs: GenInputsArg = None,
+    artifact: GenArtifactOpt = None,
+    mode: GenModeOpt = None,
+    name: GenNameOpt = None,
+    submit: GenSubmitOpt = False,
+    dry_run: GenDryRunOpt = False,
+    cores: GenCoresOpt = None,
+    mem_gb: GenMemGbOpt = None,
+    time_hours: GenTimeOpt = None,
+    partition: GenPartitionOpt = None,
+    scheduler_options: GenSchedulerOptionsOpt = None,
+    send_files: GenSendFilesOpt = None,
+    send_dir: GenSendDirOpt = None,
+    env_vars: GenEnvOpt = None,
+    profile: GenProfileOpt = None,
+    config_path: GenConfigOpt = None,
+    flags: Annotated[
+        str,
+        typer.Option(
+            "--flags",
+            "-f",
+            help="Extra CLI flags for gxtb.",
+            rich_help_panel=PANEL_GEN_GXTB,
+        ),
+    ] = "",
+) -> None:
+    """Generate g-xTB job script(s) (auto-discovers *.xyz in CWD if INPUTS omitted)."""
+    _run_gen_or_submit(
+        do_submit=submit,
+        software="gxtb",
+        inputs=inputs,
+        artifact=artifact,
+        mode=mode,
+        name=name,
+        cores=cores,
+        mem_gb=mem_gb,
+        mem_surplus=None,
+        time_hours=time_hours,
+        partition=partition,
+        scheduler_options=scheduler_options,
+        flags=flags,
+        standalone=False,
+        send_files=send_files,
+        send_dir=send_dir,
+        use_input=False,
+        use_reference=False,
+        env_vars=env_vars,
+        xtb_version=None,
+        crest_version=None,
         dry_run=dry_run,
         profile=profile,
         config_path=config_path,

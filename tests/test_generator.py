@@ -40,7 +40,7 @@ def _assert_valid_bash(script_path: Path) -> None:
 
 @pytest.mark.parametrize("scheduler", ["slurm", "pbs-pro"])
 @pytest.mark.parametrize("mode", ["single", "array", "sequential"])
-@pytest.mark.parametrize("software", ["orca", "gaussian", "xtb", "crest"])
+@pytest.mark.parametrize("software", ["orca", "gaussian", "xtb", "crest", "gxtb"])
 def test_generate_all_combinations_valid_bash(
     tmp_path: Path,
     scheduler: str,
@@ -54,7 +54,9 @@ def test_generate_all_combinations_valid_bash(
     artifact_file = sw_dir / f"{software}.sif"
     artifact_file.write_text("fake container")
 
-    ext = {"orca": ".inp", "gaussian": ".gjf", "xtb": ".xyz", "crest": ".xyz"}[software]
+    ext = {"orca": ".inp", "gaussian": ".gjf", "xtb": ".xyz", "crest": ".xyz", "gxtb": ".xyz"}[
+        software
+    ]
     inp1 = work_dir / f"mol1{ext}"
     inp2 = work_dir / f"mol2{ext}"
     inp1.write_text("input 1\n")
@@ -80,7 +82,7 @@ def test_generate_all_combinations_valid_bash(
         ntasks=4,
         mem_gb=32,
         walltime_hours=24.0,
-        extra_flags="--gfn 2 --opt" if software in ("xtb", "crest") else "",
+        extra_flags="--gfn 2 --opt" if software in ("xtb", "crest") else ("--opt" if software == "gxtb" else ""),
     )
     batch = generate_jobs(spec)
     assert len(batch.scripts) == (2 if mode == "single" else 1)
@@ -454,3 +456,345 @@ def test_slurm_header_distinguishes_mpi_vs_openmp(tmp_path: Path) -> None:
     xtb_text = next(iter(xtb_batch.rendered_contents.values()))
     assert "#SBATCH --ntasks=1" in xtb_text
     assert "#SBATCH --cpus-per-task=8" in xtb_text
+
+
+def _runtime_profile(tmp_path: Path) -> ClusterProfile:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir(exist_ok=True)
+    return ClusterProfile(
+        scheduler="slurm",
+        scratch=ScratchConfig(base_dir="/scratch/$USER", topology="shared"),
+        containers=ContainerConfig(runtime="singularity"),
+        software_store=SoftwareStoreConfig(local_dir=str(sw_dir)),
+    )
+
+
+def test_xtb_recipe_use_input_env_and_omp_exports(tmp_path: Path) -> None:
+    prof = _runtime_profile(tmp_path)
+    inp = tmp_path / "mol.xyz"
+    inp.write_text("1\n\nH 0 0 0\n")
+    art = ResolvedArtifact(
+        alias="xtb",
+        path=tmp_path / "sw" / "xtb.sif",
+        kind="container",
+        software="xtb",
+        invoke_mode="exec",
+    )
+    batch = generate_jobs(
+        JobSpec(
+            profile_name="p",
+            profile=prof,
+            artifact=art,
+            software="xtb",
+            mode="single",
+            inputs=[inp],
+            work_dir=tmp_path,
+            job_name="mol",
+            nodes=1,
+            ntasks=4,
+            mem_gb=8,
+            walltime_hours=1.0,
+            extra_flags="--gfn 2",
+            use_input=True,
+            env_vars={"XTB_VERSION": "6.5.1", "CUSTOM_VAR": "a b"},
+        ),
+        write_files=False,
+    )
+    text = next(iter(batch.rendered_contents.values()))
+    assert 'xtb "$job" --gfn 2 --input xtb.inp > xtb.output' in text
+    assert "export XTB_VERSION=6.5.1" in text
+    assert "export CUSTOM_VAR='a b'" in text
+    assert 'export OMP_STACKSIZE="${OMP_STACKSIZE:-4G}"' in text
+    assert "export OMP_MAX_ACTIVE_LEVELS=1" in text
+
+
+def test_xtb_recipe_does_not_duplicate_input_flag(tmp_path: Path) -> None:
+    prof = _runtime_profile(tmp_path)
+    inp = tmp_path / "mol.xyz"
+    inp.write_text("1\n\nH 0 0 0\n")
+    art = ResolvedArtifact(
+        alias="xtb",
+        path=tmp_path / "sw" / "xtb.sif",
+        kind="container",
+        software="xtb",
+        invoke_mode="exec",
+    )
+    batch = generate_jobs(
+        JobSpec(
+            profile_name="p",
+            profile=prof,
+            artifact=art,
+            software="xtb",
+            mode="single",
+            inputs=[inp],
+            work_dir=tmp_path,
+            job_name="mol",
+            nodes=1,
+            ntasks=4,
+            mem_gb=8,
+            walltime_hours=1.0,
+            extra_flags="--input custom.inp",
+            use_input=True,
+        ),
+        write_files=False,
+    )
+    text = next(iter(batch.rendered_contents.values()))
+    assert text.count("--input") == 1
+    assert "--input custom.inp" in text
+
+
+def test_crest_recipe_auto_threads_cinp_and_no_duplicates(tmp_path: Path) -> None:
+    prof = _runtime_profile(tmp_path)
+    inp = tmp_path / "mol.xyz"
+    inp.write_text("1\n\nH 0 0 0\n")
+    art = ResolvedArtifact(
+        alias="crest",
+        path=tmp_path / "sw" / "crest.sif",
+        kind="container",
+        software="crest",
+        invoke_mode="exec",
+    )
+
+    def _render(flags: str) -> str:
+        batch = generate_jobs(
+            JobSpec(
+                profile_name="p",
+                profile=prof,
+                artifact=art,
+                software="crest",
+                mode="single",
+                inputs=[inp],
+                work_dir=tmp_path,
+                job_name="mol",
+                nodes=1,
+                ntasks=8,
+                mem_gb=8,
+                walltime_hours=1.0,
+                extra_flags=flags,
+                use_input=True,
+            ),
+            write_files=False,
+        )
+        return next(iter(batch.rendered_contents.values()))
+
+    auto = _render("")
+    assert 'crest "$job" -T 8 --cinp crest.inp > crest.output' in auto
+
+    explicit = _render("-T 2 --cinp custom.inp")
+    assert explicit.count("-T 2") == 1
+    assert explicit.count("--cinp") == 1
+    assert '-T 2 --cinp custom.inp' in explicit
+
+
+def test_gxtb_recipe_uses_gxtb_command(tmp_path: Path) -> None:
+    prof = _runtime_profile(tmp_path)
+    inp = tmp_path / "mol.xyz"
+    inp.write_text("1\n\nH 0 0 0\n")
+    art = ResolvedArtifact(
+        alias="gxtb",
+        path=tmp_path / "sw" / "xtb-crest.sif",
+        kind="container",
+        software="gxtb",
+        invoke_mode="exec",
+    )
+    batch = generate_jobs(
+        JobSpec(
+            profile_name="p",
+            profile=prof,
+            artifact=art,
+            software="gxtb",
+            mode="single",
+            inputs=[inp],
+            work_dir=tmp_path,
+            job_name="mol",
+            nodes=1,
+            ntasks=4,
+            mem_gb=8,
+            walltime_hours=1.0,
+        ),
+        write_files=False,
+    )
+    text = next(iter(batch.rendered_contents.values()))
+    assert 'gxtb "$job" > gxtb.output' in text
+
+
+def test_cli_gen_env_version_flags_and_sidecar_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    (sw_dir / "xtb-crest.sif").write_text("fake container")
+    (sw_dir / "xtb-crest.meta.toml").write_text(
+        'schema_version = 1\n'
+        'id = "xtbcrest"\n'
+        'invoke_mode = "exec"\n'
+        '[[tools]]\nname = "xtb"\nversion = "6.5.1"\n'
+        '[[tools]]\nname = "xtb"\nversion = "6.8.0"\n'
+        '[[tools]]\nname = "crest"\nversion = "2.12"\n'
+        '[[tools]]\nname = "crest"\nversion = "3.0.2"\n'
+        '[[tools]]\nname = "gxtb"\nversion = "201"\n'
+    )
+    cfg_file = tmp_path / "config.toml"
+    cfg = CjobsConfig(
+        profiles={"default": ClusterProfile(software_store=SoftwareStoreConfig(local_dir=str(sw_dir)))}
+    )
+    save_config(cfg, cfg_file)
+    work_dir = tmp_path / "calc"
+    work_dir.mkdir()
+    (work_dir / "mol.xyz").write_text("1\n\nH 0 0 0\n")
+    monkeypatch.chdir(work_dir)
+
+    xtb_res = runner.invoke(
+        app,
+        [
+            "gen",
+            "xtb",
+            "mol.xyz",
+            "--artifact",
+            "xtbcrest",
+            "-c",
+            "4",
+            "-m",
+            "8",
+            "--use-input",
+            "--xtb-version",
+            "6.5.1",
+            "--env",
+            "CUSTOM_VAR=hello world",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert xtb_res.exit_code == 0, xtb_res.output
+    xtb_script = (work_dir / "cjobs_mol.sh").read_text()
+    assert "export XTB_VERSION=6.5.1" in xtb_script
+    assert "export CUSTOM_VAR='hello world'" in xtb_script
+    assert "--input xtb.inp" in xtb_script
+
+    crest_res = runner.invoke(
+        app,
+        [
+            "gen",
+            "crest",
+            "mol.xyz",
+            "--artifact",
+            "xtbcrest",
+            "-c",
+            "8",
+            "-m",
+            "8",
+            "--crest-version",
+            "3.0.2",
+            "--xtb-version",
+            "6.8.0",
+            "--use-input",
+            "--use-reference",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert crest_res.exit_code == 0, crest_res.output
+    crest_script = (work_dir / "cjobs_mol.sh").read_text()
+    assert "export CREST_VERSION=3.0.2" in crest_script
+    assert "export XTB_VERSION=6.8.0" in crest_script
+    assert "-T 8" in crest_script
+    assert "--cinp crest.inp" in crest_script
+
+    bad_version = runner.invoke(
+        app,
+        [
+            "gen",
+            "xtb",
+            "mol.xyz",
+            "--artifact",
+            "xtbcrest",
+            "-c",
+            "4",
+            "-m",
+            "8",
+            "--xtb-version",
+            "9.9.9",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert bad_version.exit_code != 0
+    assert "not available" in bad_version.output
+    assert "6.5.1" in bad_version.output and "6.8.0" in bad_version.output
+
+    conflict = runner.invoke(
+        app,
+        [
+            "gen",
+            "xtb",
+            "mol.xyz",
+            "--artifact",
+            "xtbcrest",
+            "-c",
+            "4",
+            "-m",
+            "8",
+            "--xtb-version",
+            "6.5.1",
+            "--env",
+            "XTB_VERSION=6.8.0",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert conflict.exit_code != 0
+    assert "Conflicting values for XTB_VERSION" in conflict.output
+
+    gxtb_res = runner.invoke(
+        app,
+        [
+            "gen",
+            "gxtb",
+            "mol.xyz",
+            "--artifact",
+            "xtbcrest",
+            "-c",
+            "4",
+            "-m",
+            "8",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert gxtb_res.exit_code == 0, gxtb_res.output
+    assert 'gxtb "$job" > gxtb.output' in (work_dir / "cjobs_mol.sh").read_text()
+
+def test_cli_gen_returns_error_for_invalid_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    (sw_dir / "xtb.sif").write_text("fake container")
+    cfg_file = tmp_path / "config.toml"
+    cfg = CjobsConfig(
+        profiles={"default": ClusterProfile(software_store=SoftwareStoreConfig(local_dir=str(sw_dir)))}
+    )
+    save_config(cfg, cfg_file)
+    work_dir = tmp_path / "calc"
+    work_dir.mkdir()
+    (work_dir / "mol.xyz").write_text("1\n\nH 0 0 0\n")
+    monkeypatch.chdir(work_dir)
+
+    res = runner.invoke(
+        app,
+        [
+            "gen",
+            "xtb",
+            "mol.xyz",
+            "--artifact",
+            "xtb.sif",
+            "-c",
+            "4",
+            "-m",
+            "8",
+            "--env",
+            "INVALID",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "KEY=VALUE" in res.output

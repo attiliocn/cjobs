@@ -1,4 +1,4 @@
-# cjobs (`v0.24.1`)
+# cjobs (`v0.25.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -159,7 +159,7 @@ modifications are in [`src/cjobs/samples/data/ATTRIBUTION.md`](src/cjobs/samples
 
 ### 4. Generate and Submit Jobs
 
-Supported software recipes in `v0.1.0`: `orca`, `gaussian`, `xtb`, `crest`.  
+Supported software recipes: `orca`, `gaussian`, `xtb`, `crest`, `gxtb`.  
 Supported schedulers: `slurm`, `pbs-pro`.  
 Supported modes: `single`, `array`, `sequential`.
 
@@ -177,10 +177,12 @@ cjobs gen orca --artifact orca611 --scheduler-options "--account=chem" --send-di
 # Validate without writing files or submitting
 cjobs gen orca --artifact orca611 --dry-run
 
-# Gaussian, xTB, CREST examples
+# Gaussian, xTB, CREST, g-xtb examples
 cjobs gen gaussian mol.gjf --artifact g16 -c 8 -m 32 -t 48 --mode single
-cjobs gen xtb mol.xyz --artifact xtb65 -c 4 -m 8 -t 4 -f "--gfn 2 --opt" --use-input
+cjobs gen xtb mol.xyz --artifact xtb65 -c 4 -m 8 -t 4 -f "--gfn 2 --opt" --use-input --xtb-version 6.5.1
 cjobs gen crest mol.xyz --artifact crest212 -c 8 -m 16 -t 24 -f "--gfn2 --ewin 6" --use-reference
+cjobs gen crest mol.xyz --artifact xtbcrest -c 8 -m 16 -t 24 --crest-version 3.0.2 --xtb-version 6.8.0 --env OMP_STACKSIZE=2G
+cjobs gen gxtb mol.xyz --artifact xtbcrest -c 4 -m 8 -t 4
 ```
 
 ## Repository Layout

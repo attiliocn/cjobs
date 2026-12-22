@@ -74,6 +74,7 @@ def test_completion_options_in_addins_panel() -> None:
         ["gen", "gaussian"],
         ["gen", "xtb"],
         ["gen", "crest"],
+        ["gen", "gxtb"],
         ["probe"],
         ["init"],
         ["update"],
@@ -102,7 +103,7 @@ def test_gen_group_lists_software_subcommands() -> None:
     res = runner.invoke(app, ["gen", "--help"])
     assert res.exit_code == 0, res.output
     commands = re.findall(r"^│ ([a-z]+)\s{2,}", res.output, re.M)
-    assert commands == ["orca", "gaussian", "xtb", "crest"]
+    assert commands == ["orca", "gaussian", "xtb", "crest", "gxtb"]
 
 
 def test_gen_orca_help_panels_and_flags() -> None:
@@ -114,6 +115,7 @@ def test_gen_orca_help_panels_and_flags() -> None:
         "╭─ Resources ",
         "╭─ Scheduler Options ",
         "╭─ Supporting files ",
+        "╭─ Environment ",
         "╭─ Configuration ",
         "╭─ ORCA ",
     ]
@@ -122,15 +124,32 @@ def test_gen_orca_help_panels_and_flags() -> None:
     assert "--submit" in out
     assert "--scheduler-options" in out
     assert "--send-dir" in out
+    assert "--env" in out
     assert "--mem-surplus" in out
-    for excluded in ["--nodes", "--flags", "--standalone", "--use-input", "--use-reference"]:
+    assert "--xtb-version" in out
+    for excluded in [
+        "--nodes",
+        "--flags",
+        "--standalone",
+        "--use-input",
+        "--use-reference",
+        "--crest-version",
+    ]:
         assert excluded not in out
 
 
 def test_gen_software_specific_help_isolation() -> None:
     gaussian = runner.invoke(app, ["gen", "gaussian", "--help"])
     assert gaussian.exit_code == 0, gaussian.output
-    for excluded in ["--mem-surplus", "--flags", "--standalone", "--use-input", "--use-reference"]:
+    for excluded in [
+        "--mem-surplus",
+        "--flags",
+        "--standalone",
+        "--use-input",
+        "--use-reference",
+        "--xtb-version",
+        "--crest-version",
+    ]:
         assert excluded not in gaussian.output
 
     xtb = runner.invoke(app, ["gen", "xtb", "--help"])
@@ -138,15 +157,41 @@ def test_gen_software_specific_help_isolation() -> None:
     assert "xTB" in xtb.output
     assert "--flags" in xtb.output
     assert "--use-input" in xtb.output
-    for excluded in ["--mem-surplus", "--standalone", "--use-reference"]:
+    assert "--xtb-version" in xtb.output
+    assert "xtb.inp" in xtb.output
+    for excluded in ["--mem-surplus", "--standalone", "--use-reference", "--crest-version"]:
         assert excluded not in xtb.output
 
     crest = runner.invoke(app, ["gen", "crest", "--help"])
     assert crest.exit_code == 0, crest.output
     assert "CREST" in crest.output
-    for included in ["--flags", "--standalone", "--use-input", "--use-reference"]:
+    for included in [
+        "--flags",
+        "--standalone",
+        "--use-input",
+        "--use-reference",
+        "--xtb-version",
+        "--crest-version",
+    ]:
         assert included in crest.output
+    assert "crest.inp" in crest.output
+    assert "coord.ref" in crest.output
     assert "--mem-surplus" not in crest.output
+
+    gxtb = runner.invoke(app, ["gen", "gxtb", "--help"])
+    assert gxtb.exit_code == 0, gxtb.output
+    assert "g-xTB" in gxtb.output
+    assert "--flags" in gxtb.output
+    assert "--env" in gxtb.output
+    for excluded in [
+        "--mem-surplus",
+        "--standalone",
+        "--use-input",
+        "--use-reference",
+        "--xtb-version",
+        "--crest-version",
+    ]:
+        assert excluded not in gxtb.output
 
 
 @pytest.mark.parametrize(

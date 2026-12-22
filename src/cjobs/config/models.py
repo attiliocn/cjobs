@@ -173,7 +173,7 @@ class SoftwareStoreConfig(BaseModel):
 class SoftwareEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    software: Literal["orca", "gaussian", "xtb", "crest"] = Field(
+    software: Literal["orca", "gaussian", "xtb", "crest", "gxtb"] = Field(
         description="Scientific software recipe associated with this entry.",
     )
     kind: SoftwareKind = Field(

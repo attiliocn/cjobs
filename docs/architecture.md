@@ -29,12 +29,16 @@ cj <menu> <action> --<mod> -> modify how the action runs
 
 ## 2. `cj gen` Contract
 
-- **Software subcommands:** `cj gen {orca, gaussian, xtb, crest}` isolate software-specific options so each subcommand's `--help` only shows applicable flags:
-  - `orca`: `--mem-surplus` (panel `ORCA`, mutually exclusive with `--mem-gb`).
+- **Software subcommands:** `cj gen {orca, gaussian, xtb, crest, gxtb}` isolate software-specific options so each subcommand's `--help` only shows applicable flags:
+  - `orca`: `--mem-surplus`, `--xtb-version` (panel `ORCA`; `--xtb-version` exports `ORCA_XTB_VERSION`).
   - `gaussian`: shared panels only.
-  - `xtb`: `--flags/-f`, `--use-input` (panel `xTB`).
-  - `crest`: `--flags/-f`, `--standalone`, `--use-input`, `--use-reference` (panel `CREST`).
-- **Shared option panel order:** `Job`, `Resources`, `Scheduler Options`, `Supporting files`, `Configuration`.
+  - `xtb`: `--flags/-f`, `--xtb-version`, `--use-input` (panel `xTB`; `--xtb-version` exports `XTB_VERSION`).
+  - `crest`: `--flags/-f`, `--xtb-version`, `--crest-version`, `--standalone`, `--use-input`, `--use-reference` (panel `CREST`; versions export `XTB_VERSION` / `CREST_VERSION`).
+  - `gxtb`: `--flags/-f` (panel `g-xTB`).
+- **Shared option panel order:** `Job`, `Resources`, `Scheduler Options`, `Supporting files`, `Environment`, `Configuration`.
+- **Runtime environment:** `--env KEY=VALUE` (repeatable, shared `Environment` panel) exports variables in the job script. Explicit `--xtb-version` / `--crest-version` values are validated against the artifact's `.meta.toml` `[[tools]]` versions when the sidecar lists them.
+- **xTB/CREST adjustments:** `OMP_STACKSIZE` respects an external override (`${OMP_STACKSIZE:-4G}`), `OMP_MAX_ACTIVE_LEVELS=1`, `crest` gets `-T <num_threads>` automatically (unless `-T`/`--threads` is in `--flags`), `xtb` with `--use-input` appends `--input xtb.inp` (unless already in `--flags`), and `crest` with `--use-input` appends `--cinp crest.inp` (unless already in `--flags`).
+- **Standard staged filenames:** `--use-input` stages `<basename>.inp` as `xtb.inp`/`crest.inp` and `--use-reference` stages `<basename>.ref` as `coord.ref`; the program-default target names allow the same input/reference to be shared across N geometries.
 - **Submission:** `cj gen <software> --submit` replaces the removed `cj submit` command (no legacy alias, no short flag).
 - **Automatic mode default:** `--mode` defaults to `single` for 1 input and `array` for 2+ inputs; explicit `--mode` always wins.
 - **Treated options vs raw scheduler pass-through:**

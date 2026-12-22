@@ -58,6 +58,15 @@ class ContainerMetadata(BaseModel):
         target = software_name.lower().strip()
         return any(t.name.lower().strip() == target for t in self.tools)
 
+    def tool_versions(self, software_name: str) -> list[str]:
+        """Return declared version strings for `software_name` from `[[tools]]`."""
+        target = software_name.lower().strip()
+        return [
+            t.version.strip()
+            for t in self.tools
+            if t.name.lower().strip() == target and t.version.strip()
+        ]
+
 
 def sidecar_path_for(artifact_path: Path) -> Path:
     """Return the expected sidecar metadata path (`<stem>.meta.toml`) for an artifact."""

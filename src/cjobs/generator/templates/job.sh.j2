@@ -167,8 +167,12 @@ run_single_input() {
     export MKL_NUM_THREADS={{ num_threads }}
     export OMP_NUM_THREADS={{ num_threads }}
 {% if omp_stacksize -%}
-    export OMP_STACKSIZE={{ omp_stacksize }}
+    export OMP_STACKSIZE="${OMP_STACKSIZE:-{{ omp_stacksize }}}"
+    export OMP_MAX_ACTIVE_LEVELS=1
 {% endif -%}
+{% for key, val in env_vars.items() -%}
+    export {{ key }}={{ val | shell_quote }}
+{% endfor -%}
     ulimit -s unlimited
     echo "LOG: MKL_NUM_THREADS=$MKL_NUM_THREADS OMP_NUM_THREADS=$OMP_NUM_THREADS"
 
