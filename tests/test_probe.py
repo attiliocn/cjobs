@@ -375,3 +375,16 @@ def test_parse_slurm_partition_idle_cpus_and_skip_zero_idle(
     assert probed == ["normal"]
     data = json.loads(res.stdout)
     assert any("Skipped partition 'slow': 0 idle CPUs" in n for n in data["notes"])
+
+
+def test_parse_compute_probe_output_strips_ansi_codes() -> None:
+    raw = (
+        "HOSTNAME=mcurie03\n"
+        "CONTAINER_RUNTIME=singularity\n"
+        "CONTAINER_VERSION=\n"
+        "CONTAINER_ERROR=\x1b[33mWARNING:\x1b[0m unknown userid 4016 "
+        "\x1b[31mFATAL:\x1b[0m failed\n"
+    )
+    parsed = parse_compute_probe_output(raw, partition="cpu")
+    assert parsed.container_error == "WARNING: unknown userid 4016 FATAL: failed"
+    assert "\x1b[" not in parsed.container_error

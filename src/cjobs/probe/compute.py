@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -157,6 +158,13 @@ def render_compute_probe_script(
     return "\n".join(lines)
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text).strip()
+
+
 def _to_int(value: str) -> int | None:
     try:
         return int(value.strip())
@@ -247,8 +255,8 @@ def parse_compute_probe_output(
         scratch_writable=kv.get("SCRATCH_WRITABLE") == "1",
         sentinel_visible_from_login=sentinel_visible_from_login,
         container_runtime=rt,
-        container_version=kv.get("CONTAINER_VERSION", ""),
-        container_error=kv.get("CONTAINER_ERROR", ""),
+        container_version=_strip_ansi(kv.get("CONTAINER_VERSION", "")),
+        container_error=_strip_ansi(kv.get("CONTAINER_ERROR", "")),
         outbound_internet=inet,
         ulimit_stack=kv.get("ULIMIT_STACK", ""),
         uid=kv.get("UID", ""),
