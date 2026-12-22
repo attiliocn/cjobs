@@ -105,6 +105,41 @@ def parse_slurm_scontrol_config(stdout: str) -> dict[str, str]:
     return result
 
 
+def parse_slurm_partition_idle_cpus(stdout: str) -> int:
+    """Sum usable idle CPUs from `sinfo -h -p <part> -o '%T|%C'` output.
+
+    `%C` reports `allocated/idle/other/total`. Offline states (`down*`, `drain*`,
+    `inval*`) are ignored so unreachable nodes are not counted as available.
+    """
+    idle_total = 0
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line or "|" not in line:
+            continue
+        state, counts = line.split("|", 1)
+        state_l = state.strip().lower()
+        if any(tok in state_l for tok in ("down", "drain", "inval", "fail")):
+            continue
+        parts = counts.strip().split("/")
+        if len(parts) != 4:
+            continue
+        try:
+            idle_total += int(parts[1])
+        except ValueError:
+            continue
+    return idle_total
+
+
+def get_slurm_partition_idle_cpus(partition: str) -> int | None:
+    """Query Slurm for idle CPUs in `partition`; return None if unavailable."""
+    if not shutil.which("sinfo"):
+        return None
+    rc, out, _ = _run_cmd(["sinfo", "-h", "-p", partition, "-o", "%T|%C"])
+    if rc != 0:
+        return None
+    return parse_slurm_partition_idle_cpus(out)
+
+
 def parse_pbs_queues(stdout: str) -> list[PartitionInfo]:
     """Parse `qstat -Qf` output into basic PartitionInfo records."""
     partitions: list[PartitionInfo] = []

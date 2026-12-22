@@ -60,6 +60,7 @@ from cjobs.probe import (
     run_compute_probe,
     sanitize_profile_name,
 )
+from cjobs.probe.login import get_slurm_partition_idle_cpus
 from cjobs.probe.report import build_probe_report
 from cjobs.samples import (
     SampleError,
@@ -443,10 +444,22 @@ def probe_start(
             total_parts = len(target_partitions)
             for idx, part_name in enumerate(target_partitions, start=1):
                 part_desc = part_name or "default"
+                idle_note = ""
+                if scheduler == "slurm" and part_name:
+                    idle_cpus = get_slurm_partition_idle_cpus(part_name)
+                    if idle_cpus == 0:
+                        warn_msg = (
+                            f"Skipped partition '{part_desc}': 0 idle CPUs reported by sinfo."
+                        )
+                        compute_warnings.append(warn_msg)
+                        err_console.print(f"[yellow]WARNING:[/yellow] {warn_msg}")
+                        continue
+                    if idle_cpus is not None:
+                        idle_note = f", idle_cpus={idle_cpus}"
                 err_console.print(
                     f"[cyan]Running compute-node probe[/cyan] "
-                    f"[{idx}/{total_parts}] (scheduler={scheduler}, partition={part_desc}, "
-                    f"scratch={scratch_dir}, timeout={timeout}s)..."
+                    f"[{idx}/{total_parts}] (scheduler={scheduler}, partition={part_desc}"
+                    f"{idle_note}, scratch={scratch_dir}, timeout={timeout}s)..."
                 )
                 try:
                     res_part = run_compute_probe(

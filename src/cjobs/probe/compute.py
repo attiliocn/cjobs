@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import subprocess
@@ -173,6 +174,37 @@ def _to_bool_flag(value: str | None) -> bool | None:
     return None
 
 
+def _refresh_dir_cache(directory: Path) -> None:
+    """Force NFS directory entry cache revalidation before stat/is_file checks."""
+    try:
+        os.listdir(directory)
+    except OSError:
+        pass
+
+
+def _read_sacct_summary(job_id: str) -> str:
+    if not shutil.which("sacct"):
+        return ""
+    try:
+        proc = subprocess.run(
+            [
+                "sacct",
+                "-j",
+                job_id,
+                "--format=JobID,State,ExitCode,Elapsed,NodeList,Reason",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
 def _read_tail(path: Path, max_lines: int = 20) -> str:
     if not path.is_file():
         return ""
@@ -330,6 +362,9 @@ def run_compute_probe(
         last_report = start
         try:
             while not out_path.is_file():
+                _refresh_dir_cache(work_dir)
+                if out_path.is_file():
+                    break
                 elapsed = int(time.monotonic() - start)
                 if elapsed >= timeout_seconds:
                     if job_id:
@@ -339,8 +374,12 @@ def run_compute_probe(
                         "(cancelled from queue)."
                     )
                 if job_id and elapsed >= 3 and not _is_job_active(scheduler, job_id):
-                    # Give filesystem 1s to flush output file after job exits
-                    time.sleep(1.0)
+                    # Revalidate NFS directory entries for up to 10s after job exits
+                    for _ in range(10):
+                        time.sleep(1.0)
+                        _refresh_dir_cache(work_dir)
+                        if out_path.is_file():
+                            break
                     if not out_path.is_file():
                         details: list[str] = []
                         stdout_tail = _read_tail(out_path.with_suffix(".stdout"))
@@ -349,6 +388,10 @@ def run_compute_probe(
                             details.append(f"stdout tail:\n{stdout_tail}")
                         if stderr_tail:
                             details.append(f"stderr tail:\n{stderr_tail}")
+                        if scheduler == "slurm":
+                            sacct_out = _read_sacct_summary(job_id)
+                            if sacct_out:
+                                details.append(f"sacct:\n{sacct_out}")
                         extra = ("\n" + "\n".join(details)) if details else ""
                         raise ComputeProbeError(
                             f"Compute probe job {job_id} finished without writing output file.{extra}"
@@ -372,7 +415,9 @@ def run_compute_probe(
 
         sentinel_visible: bool | None = None
         if prelim.scratch_writable and prelim.scratch_path:
-            sentinel_path = Path(prelim.scratch_path) / sentinel_name
+            scratch_dir_path = Path(prelim.scratch_path)
+            _refresh_dir_cache(scratch_dir_path)
+            sentinel_path = scratch_dir_path / sentinel_name
             if sentinel_path.exists():
                 sentinel_visible = True
                 try:

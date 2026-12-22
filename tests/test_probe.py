@@ -327,3 +327,51 @@ def test_cli_probe_probes_all_partitions_by_default(tmp_path: Path, monkeypatch)
     assert [c["partition"] for c in data["compute_partitions"]] == ["cpu", "fat"]
     assert data["compute"]["partition"] == "cpu"
     assert any("partition 'gpu'" in n for n in data["notes"])
+
+
+def test_parse_slurm_partition_idle_cpus_and_skip_zero_idle(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from cjobs.probe.login import parse_slurm_partition_idle_cpus
+
+    sample = (
+        "idle|0/80/0/80\n"
+        "mix|20/20/0/40\n"
+        "drain|0/40/0/40\n"
+        "down*|0/40/0/40\n"
+    )
+    assert parse_slurm_partition_idle_cpus(sample) == 100
+    assert parse_slurm_partition_idle_cpus("alloc|40/0/0/40\n") == 0
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    fake_login = LoginNodeInfo(
+        hostname="sms",
+        scheduler="slurm",
+        partitions=[
+            PartitionInfo(name="slow"),
+            PartitionInfo(name="normal", is_default=True),
+        ],
+        tools={"sbatch": "/usr/bin/sbatch", "sinfo": "/usr/bin/sinfo"},
+    )
+    probed: list[str | None] = []
+
+    monkeypatch.setattr("cjobs.cli.probe_login_node", lambda **kw: fake_login)
+    monkeypatch.setattr(
+        "cjobs.cli.get_slurm_partition_idle_cpus",
+        lambda part: 0 if part == "slow" else 40,
+    )
+    monkeypatch.setattr(
+        "cjobs.cli.run_compute_probe",
+        lambda *, partition=None, **kw: (
+            probed.append(partition)
+            or ComputeProbeInfo(partition=partition or "", hostname="c1", container_runtime="singularity")
+        ),
+    )
+
+    res = runner.invoke(app, ["probe", "start", "--json"])
+    assert res.exit_code == 0, res.output
+    assert probed == ["normal"]
+    data = json.loads(res.stdout)
+    assert any("Skipped partition 'slow': 0 idle CPUs" in n for n in data["notes"])
