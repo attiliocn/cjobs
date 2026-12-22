@@ -383,3 +383,74 @@ def test_cli_gen_default_mode_single_for_one_input_array_for_multiple(
     assert (work_dir / "cjobs_array-orca.sh").is_file()
     assert (work_dir / "cjobs_array-orca.csv").is_file()
     assert "#SBATCH --array=1-2" in (work_dir / "cjobs_array-orca.sh").read_text()
+
+
+def test_slurm_header_distinguishes_mpi_vs_openmp(tmp_path: Path) -> None:
+    prof = ClusterProfile(
+        scheduler="slurm",
+        scratch=ScratchConfig(base_dir="/scratch/$USER", topology="shared"),
+        containers=ContainerConfig(runtime="singularity"),
+        software_store=SoftwareStoreConfig(local_dir=str(tmp_path / "sw")),
+    )
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    inp_orca = tmp_path / "a.inp"
+    inp_orca.write_text("! pal4\n%maxcore 2000\n")
+    inp_xtb = tmp_path / "b.xyz"
+    inp_xtb.write_text("1\n\nH 0 0 0\n")
+    art = ResolvedArtifact(
+        alias="orca",
+        path=sw_dir / "tool.sif",
+        kind="container",
+        software="orca",
+        invoke_mode="exec",
+    )
+
+    orca_batch = generate_jobs(
+        JobSpec(
+            profile_name="p",
+            profile=prof,
+            artifact=art,
+            software="orca",
+            mode="single",
+            inputs=[inp_orca],
+            work_dir=tmp_path,
+            job_name="a",
+            nodes=1,
+            ntasks=8,
+            mem_gb=16,
+            walltime_hours=1.0,
+        ),
+        write_files=False,
+    )
+    orca_text = next(iter(orca_batch.rendered_contents.values()))
+    assert "#SBATCH --ntasks=8" in orca_text
+    assert "#SBATCH --cpus-per-task=" not in orca_text
+
+    xtb_art = ResolvedArtifact(
+        alias="xtb",
+        path=sw_dir / "xtb.sif",
+        kind="container",
+        software="xtb",
+        invoke_mode="exec",
+    )
+    xtb_batch = generate_jobs(
+        JobSpec(
+            profile_name="p",
+            profile=prof,
+            artifact=xtb_art,
+            software="xtb",
+            mode="single",
+            inputs=[inp_xtb],
+            work_dir=tmp_path,
+            job_name="b",
+            nodes=1,
+            ntasks=8,
+            mem_gb=16,
+            walltime_hours=1.0,
+        ),
+        write_files=False,
+    )
+    xtb_text = next(iter(xtb_batch.rendered_contents.values()))
+    assert "#SBATCH --ntasks=1" in xtb_text
+    assert "#SBATCH --cpus-per-task=8" in xtb_text

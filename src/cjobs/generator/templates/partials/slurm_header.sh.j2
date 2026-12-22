@@ -10,7 +10,12 @@
 #SBATCH --output=slurm-%j.stdout
 {% endif -%}
 #SBATCH --nodes={{ nodes }}
+{% if mpi_single_threaded -%}
 #SBATCH --ntasks={{ ntasks }}
+{% else -%}
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task={{ ntasks }}
+{% endif -%}
 #SBATCH --mem={{ mem_gb }}G
 #SBATCH --time={{ walltime }}
 {% if partition -%}

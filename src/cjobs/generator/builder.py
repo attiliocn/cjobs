@@ -183,6 +183,7 @@ def generate_jobs(spec: JobSpec, *, write_files: bool = True) -> GeneratedBatch:
         "scheduler_options": [validate_scheduler_option(opt) for opt in spec.scheduler_options],
         "needs_gauss_scrdir": recipe.needs_gauss_scrdir,
         "num_threads": num_threads,
+        "mpi_single_threaded": recipe.mpi_single_threaded,
         "omp_stacksize": recipe.omp_stacksize,
         "launch_command": launch_command,
         "success_marker": recipe.success_marker,
