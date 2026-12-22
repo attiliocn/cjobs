@@ -54,8 +54,8 @@ uv sync
 uv run pytest
 uv run ruff check src tests
 
-# Optional local dev helper: exports CJOBS_CONFIG (debug.gitignored/testing/
-# config.toml) and defines `cjdev` as `uv run --project . cjobs`
+# Optional local dev helper: exports CJOBS_CONFIG ($PWD/config.toml, or the
+# symlink directory when sourced through a symlink) and defines `cjdev`
 source scripts/dev-env.sh
 ```
 

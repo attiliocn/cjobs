@@ -11,8 +11,8 @@
 #
 # Exports:
 #   CJOBS_REPO_ROOT  repository root (resolved from the real script path)
-#   CJOBS_DEV_DIR    local working directory (default: symlink directory, or
-#                    debug.gitignored/testing/ when sourced from the repo)
+#   CJOBS_DEV_DIR    local working directory (default: symlink directory when
+#                    loaded through a symlink, otherwise current directory)
 #   CJOBS_CONFIG     config.toml path (default: $CJOBS_DEV_DIR/config.toml)
 # Defines:
 #   cjdev [args...]  -> `uv run --project <repo> --quiet cjobs`
@@ -65,7 +65,7 @@ export CJOBS_REPO_ROOT="$(cd "$_cjobs_real_dir/.." && pwd -P)"
 if [ -L "$_cjobs_src" ]; then
     _cjobs_dev_default="$(cd "$(dirname "$_cjobs_src")" && pwd -P)"
 else
-    _cjobs_dev_default="$CJOBS_REPO_ROOT/debug.gitignored/testing"
+    _cjobs_dev_default="$(pwd -P)"
 fi
 
 export CJOBS_DEV_DIR="${CJOBS_DEV_DIR:-$_cjobs_dev_default}"
