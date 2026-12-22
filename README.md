@@ -53,11 +53,33 @@ For local development:
 uv sync
 uv run pytest
 uv run ruff check src tests
-
-# Optional local dev helper: exports CJOBS_CONFIG ($PWD/config.toml, or the
-# symlink directory when sourced through a symlink) and defines `cjdev`
-source scripts/dev-env.sh
 ```
+
+#### Local Dev Helper (`scripts/dev-env.sh`)
+
+Loads an isolated local environment (`bash` or `zsh`) and defines `cjdev` as a shell function pointing to `uv run --project <repo> --quiet cjobs`. It must be loaded with `source` (not executed directly).
+
+From any working/test directory:
+
+```bash
+mkdir -p ~/local/cjobs && cd ~/local/cjobs
+source /path/to/cjobs/scripts/dev-env.sh
+cjdev init --config "$CJOBS_CONFIG"   # creates ./config.toml on first use
+cjdev --help
+```
+
+Or symlinked into a fixed test directory (when loaded through a symlink, `CJOBS_DEV_DIR` defaults to the symlink's directory):
+
+```bash
+mkdir -p ~/testing && ln -s /path/to/cjobs/scripts/dev-env.sh ~/testing/init.sh
+source ~/testing/init.sh
+```
+
+Exported variables (existing values in your environment take precedence):
+
+- `CJOBS_REPO_ROOT`: repository root (resolved from the real script path).
+- `CJOBS_DEV_DIR`: symlink directory when sourced through a symlink, otherwise `$PWD`.
+- `CJOBS_CONFIG`: `$CJOBS_DEV_DIR/config.toml`.
 
 ## Quick Start
 
