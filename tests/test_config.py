@@ -22,7 +22,7 @@ from cjobs.config import (
     run_doctor,
     save_config,
 )
-from cjobs.config.wizard import DetectedEnvironment, detect_environment, run_init_wizard
+from cjobs.config.wizard import detect_environment
 
 
 def test_software_store_rejects_scratch_path() -> None:
@@ -208,42 +208,66 @@ def test_detect_environment_pbs_and_singularity(monkeypatch: pytest.MonkeyPatch)
     assert detected.partitions == []
 
 
-def test_non_interactive_init_requires_detected_scheduler(
+def test_init_start_prefills_from_probe_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "cjobs.config.wizard.detect_environment",
-        lambda: DetectedEnvironment(None, None, False, []),
+    from cjobs.probe.models import (
+        ClusterProbeReport,
+        ComputeProbeInfo,
+        LoginNodeInfo,
+        PartitionInfo,
     )
+
+    report = ClusterProbeReport(
+        login=LoginNodeInfo(
+            hostname="mcurie00.ufscar.br",
+            scheduler="slurm",
+            partitions=[
+                PartitionInfo(name="cpu", is_default=True),
+                PartitionInfo(name="gpu", is_default=False),
+            ],
+        ),
+        compute=ComputeProbeInfo(
+            partition="cpu",
+            hostname="mcurie01",
+            scratch_path="/scratch/$USER",
+            scratch_fs_type="xfs",
+            scratch_writable=True,
+            sentinel_visible_from_login=False,
+            container_runtime="singularity",
+        ),
+        inferred_scheduler="slurm",
+        inferred_scratch_base="/scratch/$USER",
+        inferred_scratch_topology="node-local",
+        inferred_direct_access=False,
+        inferred_container_runtime="singularity",
+    )
+    probe_json = tmp_path / "probe.json"
+    probe_json.write_text(report.model_dump_json(indent=2), encoding="utf-8")
     cfg_file = tmp_path / "config.toml"
-    with pytest.raises(RuntimeError, match="No scheduler detected"):
-        run_init_wizard(config_path=cfg_file, non_interactive=True)
-    assert not cfg_file.exists()
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    # Accept every pre-filled default interactively (press Enter on each prompt)
+    res = runner.invoke(
+        app,
+        ["init", "start", "--from-probe", str(probe_json), "--config", str(cfg_file)],
+        input="\n" * 12,
+    )
+    assert res.exit_code == 0, res.output
+    saved_cfg = load_config(cfg_file)
+    assert saved_cfg.active_profile == "mcurie00"
+    prof = saved_cfg.profiles["mcurie00"]
+    assert prof.scheduler == "slurm"
+    assert prof.scratch.topology == "node-local"
+    assert prof.scratch.direct_access is False
+    assert prof.containers.runtime == "singularity"
+    assert prof.default_partition == "cpu"
 
 
-def test_non_interactive_init_uses_none_runtime_when_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        "cjobs.config.wizard.detect_environment",
-        lambda: DetectedEnvironment("slurm", None, False, ["cpu"]),
-    )
-    monkeypatch.setattr(
-        "cjobs.config.wizard.SoftwareStoreConfig",
-        lambda: SoftwareStoreConfig(local_dir=str(tmp_path / "software")),
-    )
-    cfg_file = tmp_path / "config.toml"
-    saved, cfg = run_init_wizard(
-        config_path=cfg_file, non_interactive=True, profile_name="local"
-    )
-    assert saved == cfg_file
-    profile = cfg.profiles["local"]
-    assert profile.scheduler == "slurm"
-    assert profile.containers.runtime == "none"
-    assert profile.containers.module_load == []
-    assert profile.scratch.topology == "shared"
-    assert profile.default_walltime_hours == 4.0
-    assert profile.default_partition == "cpu"
+def test_init_start_rejects_removed_non_interactive_flag() -> None:
+    res = runner.invoke(app, ["init", "start", "--non-interactive"])
+    assert res.exit_code != 0
+    assert "No such option" in res.output
 
 
 def test_cli_config_nuke_prompts_for_confirmation(tmp_path: Path) -> None:
