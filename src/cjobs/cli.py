@@ -22,8 +22,16 @@ from cjobs.cli_help import (
     PANEL_CONFIG,
     PANEL_ENVIRONMENT,
     PANEL_EXECUTION,
+    PANEL_GEN_CREST,
+    PANEL_GEN_JOB,
+    PANEL_GEN_ORCA,
+    PANEL_GEN_RESOURCES,
+    PANEL_GEN_SCHEDULER,
+    PANEL_GEN_SUPPORT,
+    PANEL_GEN_XTB,
     CjobsMainGroup,
     CommandsFirstGroup,
+    GenGroup,
     SoftwareAddGroup,
     SoftwareGroup,
 )
@@ -85,6 +93,11 @@ app = typer.Typer(
     cls=CjobsMainGroup,
     add_completion=False,
 )
+gen_app = typer.Typer(
+    help="Generate scheduler job script(s) for a software recipe (optionally submit with --submit).",
+    no_args_is_help=True,
+    cls=GenGroup,
+)
 profiles_app = typer.Typer(
     help="Inspect and manage cjobs cluster profiles.",
     no_args_is_help=True,
@@ -101,6 +114,7 @@ software_add_app = typer.Typer(
     cls=SoftwareAddGroup,
 )
 software_app.add_typer(software_add_app, name="add")
+app.add_typer(gen_app, name="gen", rich_help_panel=PANEL_EXECUTION)
 app.add_typer(profiles_app, name="profiles", rich_help_panel=PANEL_CONFIG)
 app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
 
@@ -908,13 +922,14 @@ def _run_gen_or_submit(
     name: str | None,
     cores: int | None,
     mem_gb: int | None,
-    mem_surplus: float,
+    mem_surplus: float | None,
     time_hours: float | None,
-    nodes: int,
     partition: str | None,
+    scheduler_options: list[str] | None,
     flags: str,
     standalone: bool,
     send_files: list[str] | None,
+    send_dir: list[str] | None,
     use_input: bool,
     use_reference: bool,
     dry_run: bool,
@@ -923,6 +938,11 @@ def _run_gen_or_submit(
 ) -> None:
     work_dir = Path.cwd()
     try:
+        if mem_gb is not None and mem_surplus is not None:
+            raise GenerationError(
+                "Use either --mem-gb/-m (explicit total RAM) or --mem-surplus "
+                "(auto-sized from input), not both."
+            )
         cfg = load_config(config_path)
         active_name, prof = cfg.get_profile(profile)
         recipe = get_recipe(software)
@@ -958,7 +978,8 @@ def _run_gen_or_submit(
         resolved_cores = cores
         resolved_mem_gb = mem_gb
         if recipe.name == "orca" and (resolved_cores is None or resolved_mem_gb is None):
-            batch_res = validate_orca_batch(input_paths, surplus_factor=mem_surplus)
+            surplus_factor = 2.0 if mem_surplus is None else mem_surplus
+            batch_res = validate_orca_batch(input_paths, surplus_factor=surplus_factor)
             for warn in batch_res.warnings:
                 err_console.print(f"[yellow]WARNING:[/yellow] {warn}")
             if resolved_cores is None:
@@ -997,7 +1018,7 @@ def _run_gen_or_submit(
             inputs=input_paths,
             work_dir=work_dir,
             job_name=resolved_name,
-            nodes=nodes,
+            nodes=1,
             ntasks=resolved_cores,
             mem_gb=resolved_mem_gb,
             walltime_hours=resolved_time,
@@ -1005,6 +1026,8 @@ def _run_gen_or_submit(
             extra_flags=flags,
             standalone=standalone,
             additional_files=extra_files,
+            additional_dirs=list(send_dir or []),
+            scheduler_options=list(scheduler_options or []),
         )
         batch = generate_jobs(spec, write_files=not dry_run)
     except (
@@ -1105,81 +1128,169 @@ def sample_cmd(
     console.print(f"[dim]{attribution_note()}[/dim]")
 
 
-@app.command("gen", rich_help_panel=PANEL_EXECUTION, no_args_is_help=True)
-def gen_cmd(
-    software: Annotated[
-        str, typer.Argument(help="Software recipe: orca, gaussian, xtb, or crest.")
-    ],
-    inputs: Annotated[
-        list[Path] | None,
-        typer.Argument(help="Input files (auto-discovers matching files in CWD if omitted)."),
-    ] = None,
-    artifact: Annotated[
-        str | None,
+# Shared parameter types for `cj gen <software>` (panel order follows declaration).
+GenInputsArg = Annotated[
+    list[Path] | None,
+    typer.Argument(help="Input files (auto-discovers matching files in CWD if omitted)."),
+]
+GenArtifactOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--artifact",
+        "-a",
+        help="Metadata ID (e.g. orca611), alias, filename, or path (uses profile default_artifacts if omitted).",
+        rich_help_panel=PANEL_GEN_JOB,
+    ),
+]
+GenModeOpt = Annotated[
+    JobMode,
+    typer.Option(
+        "--mode",
+        help="Job mode: single, array, or massive.",
+        rich_help_panel=PANEL_GEN_JOB,
+    ),
+]
+GenNameOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--name",
+        "-n",
+        help="Job name (defaults to input stem or batch name).",
+        rich_help_panel=PANEL_GEN_JOB,
+    ),
+]
+GenSubmitOpt = Annotated[
+    bool,
+    typer.Option(
+        "--submit",
+        help="Submit generated script(s) to the configured scheduler.",
+        rich_help_panel=PANEL_GEN_JOB,
+    ),
+]
+GenDryRunOpt = Annotated[
+    bool,
+    typer.Option(
+        "--dry-run",
+        help="Validate without writing files or submitting.",
+        rich_help_panel=PANEL_GEN_JOB,
+    ),
+]
+GenCoresOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--cores",
+        "-c",
+        help="CPU cores / ntasks (auto-parsed for ORCA).",
+        rich_help_panel=PANEL_GEN_RESOURCES,
+    ),
+]
+GenMemGbOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--mem-gb",
+        "-m",
+        help="Total RAM in GB.",
+        rich_help_panel=PANEL_GEN_RESOURCES,
+    ),
+]
+GenTimeOpt = Annotated[
+    float | None,
+    typer.Option(
+        "--time",
+        "-t",
+        help="Walltime in hours.",
+        rich_help_panel=PANEL_GEN_RESOURCES,
+    ),
+]
+GenPartitionOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--partition",
+        help="Slurm partition or PBS queue (see scheduler docs for more directives).",
+        rich_help_panel=PANEL_GEN_SCHEDULER,
+    ),
+]
+GenSchedulerOptionsOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--scheduler-options",
+        help="Raw scheduler directive passed straight to #SBATCH/#PBS (repeatable).",
+        rich_help_panel=PANEL_GEN_SCHEDULER,
+    ),
+]
+GenSendFilesOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--send-files",
+        help="Additional file(s) to stage into the job directory (repeatable).",
+        rich_help_panel=PANEL_GEN_SUPPORT,
+    ),
+]
+GenSendDirOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--send-dir",
+        help="Additional directory/directories to stage into the job directory (repeatable).",
+        rich_help_panel=PANEL_GEN_SUPPORT,
+    ),
+]
+GenProfileOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--profile",
+        "-p",
+        help="Cluster profile.",
+        rich_help_panel=PANEL_CONFIG,
+    ),
+]
+GenConfigOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--config",
+        help="Override path to config.toml.",
+        rich_help_panel=PANEL_CONFIG,
+    ),
+]
+
+
+@gen_app.command("orca")
+def gen_orca_cmd(
+    inputs: GenInputsArg = None,
+    artifact: GenArtifactOpt = None,
+    mode: GenModeOpt = "array",
+    name: GenNameOpt = None,
+    submit: GenSubmitOpt = False,
+    dry_run: GenDryRunOpt = False,
+    cores: GenCoresOpt = None,
+    mem_gb: Annotated[
+        int | None,
         typer.Option(
-            "--artifact",
-            "-a",
-            help="Metadata ID (e.g. orca611), alias, filename, or path (uses profile default_artifacts if omitted).",
+            "--mem-gb",
+            "-m",
+            help="Total RAM in GB (mutually exclusive with --mem-surplus).",
+            rich_help_panel=PANEL_GEN_RESOURCES,
         ),
     ] = None,
-    mode: Annotated[
-        JobMode, typer.Option("--mode", help="Job mode: single, array, or massive.")
-    ] = "array",
-    name: Annotated[
-        str | None,
-        typer.Option("--name", "-n", help="Job name (defaults to input stem or batch name)."),
-    ] = None,
-    cores: Annotated[
-        int | None, typer.Option("--cores", "-c", help="CPU cores / ntasks (auto-parsed for ORCA).")
-    ] = None,
-    mem_gb: Annotated[
-        int | None, typer.Option("--mem-gb", "-m", help="Total RAM in GB (auto-sized for ORCA).")
-    ] = None,
+    time_hours: GenTimeOpt = None,
+    partition: GenPartitionOpt = None,
+    scheduler_options: GenSchedulerOptionsOpt = None,
+    send_files: GenSendFilesOpt = None,
+    send_dir: GenSendDirOpt = None,
+    profile: GenProfileOpt = None,
+    config_path: GenConfigOpt = None,
     mem_surplus: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--mem-surplus",
-            help="ORCA RAM multiplier above nprocs * %maxcore (default 2.0 = 100% surplus).",
+            help="RAM multiplier above nprocs * %maxcore (default 2.0; mutually exclusive with --mem-gb).",
+            rich_help_panel=PANEL_GEN_ORCA,
         ),
-    ] = 2.0,
-    time_hours: Annotated[
-        float | None, typer.Option("--time", "-t", help="Walltime in hours.")
-    ] = None,
-    nodes: Annotated[int, typer.Option("--nodes", help="Number of compute nodes.")] = 1,
-    partition: Annotated[
-        str | None, typer.Option("--partition", help="Slurm partition or PBS queue.")
-    ] = None,
-    flags: Annotated[
-        str, typer.Option("--flags", "-f", help="Extra CLI flags for xtb/crest.")
-    ] = "",
-    standalone: Annotated[
-        bool, typer.Option("--standalone", help="CREST standalone argument order.")
-    ] = False,
-    send_files: Annotated[
-        list[str] | None, typer.Option("--send-files", help="Additional files to stage.")
-    ] = None,
-    use_input: Annotated[
-        bool,
-        typer.Option("--use-input", help="Stage <basename>.inp as <software>.inp (xtb/crest)."),
-    ] = False,
-    use_reference: Annotated[
-        bool, typer.Option("--use-reference", help="Stage <basename>.ref as coord.ref (crest).")
-    ] = False,
-    dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Validate without writing files.")
-    ] = False,
-    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
-    config_path: Annotated[
-        Path | None, typer.Option("--config", help="Override path to config.toml.")
     ] = None,
 ) -> None:
-    """Generate scheduler job script(s) without submitting.
-
-    If no INPUTS are given, matching input files in the current directory are auto-discovered.
-    """
+    """Generate ORCA job script(s) (auto-discovers *.inp in CWD if INPUTS omitted)."""
     _run_gen_or_submit(
-        do_submit=False,
-        software=software,
+        do_submit=submit,
+        software="orca",
         inputs=inputs,
         artifact=artifact,
         mode=mode,
@@ -1188,104 +1299,194 @@ def gen_cmd(
         mem_gb=mem_gb,
         mem_surplus=mem_surplus,
         time_hours=time_hours,
-        nodes=nodes,
         partition=partition,
-        flags=flags,
-        standalone=standalone,
+        scheduler_options=scheduler_options,
+        flags="",
+        standalone=False,
         send_files=send_files,
-        use_input=use_input,
-        use_reference=use_reference,
+        send_dir=send_dir,
+        use_input=False,
+        use_reference=False,
         dry_run=dry_run,
         profile=profile,
         config_path=config_path,
     )
 
 
-@app.command("submit", rich_help_panel=PANEL_EXECUTION, no_args_is_help=True)
-def submit_cmd(
-    software: Annotated[
-        str, typer.Argument(help="Software recipe: orca, gaussian, xtb, or crest.")
-    ],
-    inputs: Annotated[
-        list[Path] | None,
-        typer.Argument(help="Input files (auto-discovers matching files in CWD if omitted)."),
-    ] = None,
-    artifact: Annotated[
-        str | None,
-        typer.Option(
-            "--artifact",
-            "-a",
-            help="Metadata ID (e.g. orca611), alias, filename, or path (uses profile default_artifacts if omitted).",
-        ),
-    ] = None,
-    mode: Annotated[
-        JobMode, typer.Option("--mode", help="Job mode: single, array, or massive.")
-    ] = "array",
-    name: Annotated[str | None, typer.Option("--name", "-n", help="Job name.")] = None,
-    cores: Annotated[
-        int | None, typer.Option("--cores", "-c", help="CPU cores / ntasks (auto-parsed for ORCA).")
-    ] = None,
-    mem_gb: Annotated[
-        int | None, typer.Option("--mem-gb", "-m", help="Total RAM in GB (auto-sized for ORCA).")
-    ] = None,
-    mem_surplus: Annotated[
-        float,
-        typer.Option(
-            "--mem-surplus",
-            help="ORCA RAM multiplier above nprocs * %maxcore (default 2.0 = 100% surplus).",
-        ),
-    ] = 2.0,
-    time_hours: Annotated[
-        float | None, typer.Option("--time", "-t", help="Walltime in hours.")
-    ] = None,
-    nodes: Annotated[int, typer.Option("--nodes", help="Number of compute nodes.")] = 1,
-    partition: Annotated[
-        str | None, typer.Option("--partition", help="Slurm partition or PBS queue.")
-    ] = None,
-    flags: Annotated[
-        str, typer.Option("--flags", "-f", help="Extra CLI flags for xtb/crest.")
-    ] = "",
-    standalone: Annotated[
-        bool, typer.Option("--standalone", help="CREST standalone argument order.")
-    ] = False,
-    send_files: Annotated[
-        list[str] | None, typer.Option("--send-files", help="Additional files to stage.")
-    ] = None,
-    use_input: Annotated[
-        bool,
-        typer.Option("--use-input", help="Stage <basename>.inp as <software>.inp (xtb/crest)."),
-    ] = False,
-    use_reference: Annotated[
-        bool, typer.Option("--use-reference", help="Stage <basename>.ref as coord.ref (crest).")
-    ] = False,
-    dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Validate without writing or submitting.")
-    ] = False,
-    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
-    config_path: Annotated[
-        Path | None, typer.Option("--config", help="Override path to config.toml.")
-    ] = None,
+@gen_app.command("gaussian")
+def gen_gaussian_cmd(
+    inputs: GenInputsArg = None,
+    artifact: GenArtifactOpt = None,
+    mode: GenModeOpt = "array",
+    name: GenNameOpt = None,
+    submit: GenSubmitOpt = False,
+    dry_run: GenDryRunOpt = False,
+    cores: GenCoresOpt = None,
+    mem_gb: GenMemGbOpt = None,
+    time_hours: GenTimeOpt = None,
+    partition: GenPartitionOpt = None,
+    scheduler_options: GenSchedulerOptionsOpt = None,
+    send_files: GenSendFilesOpt = None,
+    send_dir: GenSendDirOpt = None,
+    profile: GenProfileOpt = None,
+    config_path: GenConfigOpt = None,
 ) -> None:
-    """Generate job script(s) and submit them to the configured scheduler.
-
-    If no INPUTS are given, matching input files in the current directory are auto-discovered.
-    """
+    """Generate Gaussian job script(s) (auto-discovers *.gjf/*.com in CWD if INPUTS omitted)."""
     _run_gen_or_submit(
-        do_submit=True,
-        software=software,
+        do_submit=submit,
+        software="gaussian",
         inputs=inputs,
         artifact=artifact,
         mode=mode,
         name=name,
         cores=cores,
         mem_gb=mem_gb,
-        mem_surplus=mem_surplus,
+        mem_surplus=None,
         time_hours=time_hours,
-        nodes=nodes,
         partition=partition,
+        scheduler_options=scheduler_options,
+        flags="",
+        standalone=False,
+        send_files=send_files,
+        send_dir=send_dir,
+        use_input=False,
+        use_reference=False,
+        dry_run=dry_run,
+        profile=profile,
+        config_path=config_path,
+    )
+
+
+@gen_app.command("xtb")
+def gen_xtb_cmd(
+    inputs: GenInputsArg = None,
+    artifact: GenArtifactOpt = None,
+    mode: GenModeOpt = "array",
+    name: GenNameOpt = None,
+    submit: GenSubmitOpt = False,
+    dry_run: GenDryRunOpt = False,
+    cores: GenCoresOpt = None,
+    mem_gb: GenMemGbOpt = None,
+    time_hours: GenTimeOpt = None,
+    partition: GenPartitionOpt = None,
+    scheduler_options: GenSchedulerOptionsOpt = None,
+    send_files: GenSendFilesOpt = None,
+    send_dir: GenSendDirOpt = None,
+    profile: GenProfileOpt = None,
+    config_path: GenConfigOpt = None,
+    flags: Annotated[
+        str,
+        typer.Option(
+            "--flags",
+            "-f",
+            help="Extra CLI flags for xtb.",
+            rich_help_panel=PANEL_GEN_XTB,
+        ),
+    ] = "",
+    use_input: Annotated[
+        bool,
+        typer.Option(
+            "--use-input",
+            help="Stage <basename>.inp as xtb.inp.",
+            rich_help_panel=PANEL_GEN_XTB,
+        ),
+    ] = False,
+) -> None:
+    """Generate xTB job script(s) (auto-discovers *.xyz/*.coord in CWD if INPUTS omitted)."""
+    _run_gen_or_submit(
+        do_submit=submit,
+        software="xtb",
+        inputs=inputs,
+        artifact=artifact,
+        mode=mode,
+        name=name,
+        cores=cores,
+        mem_gb=mem_gb,
+        mem_surplus=None,
+        time_hours=time_hours,
+        partition=partition,
+        scheduler_options=scheduler_options,
+        flags=flags,
+        standalone=False,
+        send_files=send_files,
+        send_dir=send_dir,
+        use_input=use_input,
+        use_reference=False,
+        dry_run=dry_run,
+        profile=profile,
+        config_path=config_path,
+    )
+
+
+@gen_app.command("crest")
+def gen_crest_cmd(
+    inputs: GenInputsArg = None,
+    artifact: GenArtifactOpt = None,
+    mode: GenModeOpt = "array",
+    name: GenNameOpt = None,
+    submit: GenSubmitOpt = False,
+    dry_run: GenDryRunOpt = False,
+    cores: GenCoresOpt = None,
+    mem_gb: GenMemGbOpt = None,
+    time_hours: GenTimeOpt = None,
+    partition: GenPartitionOpt = None,
+    scheduler_options: GenSchedulerOptionsOpt = None,
+    send_files: GenSendFilesOpt = None,
+    send_dir: GenSendDirOpt = None,
+    profile: GenProfileOpt = None,
+    config_path: GenConfigOpt = None,
+    flags: Annotated[
+        str,
+        typer.Option(
+            "--flags",
+            "-f",
+            help="Extra CLI flags for crest.",
+            rich_help_panel=PANEL_GEN_CREST,
+        ),
+    ] = "",
+    standalone: Annotated[
+        bool,
+        typer.Option(
+            "--standalone",
+            help="CREST standalone argument order.",
+            rich_help_panel=PANEL_GEN_CREST,
+        ),
+    ] = False,
+    use_input: Annotated[
+        bool,
+        typer.Option(
+            "--use-input",
+            help="Stage <basename>.inp as crest.inp.",
+            rich_help_panel=PANEL_GEN_CREST,
+        ),
+    ] = False,
+    use_reference: Annotated[
+        bool,
+        typer.Option(
+            "--use-reference",
+            help="Stage <basename>.ref as coord.ref.",
+            rich_help_panel=PANEL_GEN_CREST,
+        ),
+    ] = False,
+) -> None:
+    """Generate CREST job script(s) (auto-discovers *.xyz/*.coord in CWD if INPUTS omitted)."""
+    _run_gen_or_submit(
+        do_submit=submit,
+        software="crest",
+        inputs=inputs,
+        artifact=artifact,
+        mode=mode,
+        name=name,
+        cores=cores,
+        mem_gb=mem_gb,
+        mem_surplus=None,
+        time_hours=time_hours,
+        partition=partition,
+        scheduler_options=scheduler_options,
         flags=flags,
         standalone=standalone,
         send_files=send_files,
+        send_dir=send_dir,
         use_input=use_input,
         use_reference=use_reference,
         dry_run=dry_run,

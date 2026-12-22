@@ -14,7 +14,6 @@ runner = CliRunner()
 
 EXPECTED_COMMAND_ORDER = [
     "gen",
-    "submit",
     "software",
     "sample",
     "probe",
@@ -71,7 +70,6 @@ def test_completion_options_in_addins_panel() -> None:
     "args",
     [
         ["gen"],
-        ["submit"],
         ["profiles", "use"],
         ["software", "add"],
         ["software", "add", "artifact"],
@@ -84,9 +82,67 @@ def test_commands_requiring_args_show_help_when_called_empty(args: list[str]) ->
     assert "Missing argument" not in res.output
 
 
+def test_submit_top_level_command_removed() -> None:
+    res = runner.invoke(app, ["submit", "orca"])
+    assert res.exit_code != 0
+    assert "No such command" in res.output
+
+
+def test_gen_group_lists_software_subcommands() -> None:
+    res = runner.invoke(app, ["gen", "--help"])
+    assert res.exit_code == 0, res.output
+    commands = re.findall(r"^│ ([a-z]+)\s{2,}", res.output, re.M)
+    assert commands == ["orca", "gaussian", "xtb", "crest"]
+
+
+def test_gen_orca_help_panels_and_flags() -> None:
+    res = runner.invoke(app, ["gen", "orca", "--help"])
+    assert res.exit_code == 0, res.output
+    out = res.output
+    titles = [
+        "╭─ Job ",
+        "╭─ Resources ",
+        "╭─ Scheduler Options ",
+        "╭─ Supporting files ",
+        "╭─ Configuration ",
+        "╭─ ORCA ",
+    ]
+    positions = [out.index(t) for t in titles]
+    assert positions == sorted(positions)
+    assert "--submit" in out
+    assert "--scheduler-options" in out
+    assert "--send-dir" in out
+    assert "--mem-surplus" in out
+    for excluded in ["--nodes", "--flags", "--standalone", "--use-input", "--use-reference"]:
+        assert excluded not in out
+
+
+def test_gen_software_specific_help_isolation() -> None:
+    gaussian = runner.invoke(app, ["gen", "gaussian", "--help"])
+    assert gaussian.exit_code == 0, gaussian.output
+    for excluded in ["--mem-surplus", "--flags", "--standalone", "--use-input", "--use-reference"]:
+        assert excluded not in gaussian.output
+
+    xtb = runner.invoke(app, ["gen", "xtb", "--help"])
+    assert xtb.exit_code == 0, xtb.output
+    assert "xTB" in xtb.output
+    assert "--flags" in xtb.output
+    assert "--use-input" in xtb.output
+    for excluded in ["--mem-surplus", "--standalone", "--use-reference"]:
+        assert excluded not in xtb.output
+
+    crest = runner.invoke(app, ["gen", "crest", "--help"])
+    assert crest.exit_code == 0, crest.output
+    assert "CREST" in crest.output
+    for included in ["--flags", "--standalone", "--use-input", "--use-reference"]:
+        assert included in crest.output
+    assert "--mem-surplus" not in crest.output
+
+
 @pytest.mark.parametrize(
     "args",
     [
+        ["gen", "--help"],
         ["software", "--help"],
         ["profiles", "--help"],
         ["software", "add", "--help"],

@@ -12,3 +12,6 @@
 {% if mode == "array" -%}
 #PBS -J 1-{{ num_inputs }}:1
 {% endif -%}
+{% for opt in scheduler_options -%}
+#PBS {{ opt }}
+{% endfor -%}

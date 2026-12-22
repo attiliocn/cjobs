@@ -129,6 +129,14 @@ run_single_input() {
         return 1
     fi
 {% endfor %}
+{% for dir_name in additional_dirs %}
+    if [[ -d "$localDir/{{ dir_name }}" ]]; then
+        cp -r "$localDir/{{ dir_name }}" "$jobDir/" || return 1
+    else
+        echo "LOG: ERROR: additional directory not found: $localDir/{{ dir_name }}" >&2
+        return 1
+    fi
+{% endfor %}
 
 {% if scheduler == "slurm" and mode != "massive" -%}
     local slurm_output_final="$localDir/${basename}_${job_id_resolved}.stdout"

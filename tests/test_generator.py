@@ -182,3 +182,98 @@ def test_cli_no_args_prints_ascii_banner_and_help() -> None:
     assert "/ __|| |/ _ \\" in res.output
     assert "Execution" in res.output
     assert "Configuration" in res.output
+
+
+def test_cli_gen_orca_mem_gb_and_mem_surplus_mutually_exclusive(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    (sw_dir / "orca-6.1.1.sif").write_text("dummy")
+    cfg_file = tmp_path / "config.toml"
+    cfg = CjobsConfig(
+        profiles={
+            "default": ClusterProfile(
+                software_store=SoftwareStoreConfig(local_dir=str(sw_dir)),
+            )
+        }
+    )
+    save_config(cfg, cfg_file)
+    work_dir = tmp_path / "calc"
+    work_dir.mkdir()
+    (work_dir / "h2o.inp").write_text("! pal4\n%maxcore 4000\n")
+    monkeypatch.chdir(work_dir)
+
+    res = runner.invoke(
+        app,
+        [
+            "gen",
+            "orca",
+            "--artifact",
+            "orca",
+            "--mem-gb",
+            "16",
+            "--mem-surplus",
+            "1.5",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "mutually exclusive" in res.output or "not both" in res.output
+
+
+def test_cli_gen_scheduler_options_and_send_dir(tmp_path: Path, monkeypatch) -> None:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    (sw_dir / "orca-6.1.1.sif").write_text("dummy")
+    cfg_file = tmp_path / "config.toml"
+    cfg = CjobsConfig(
+        profiles={
+            "default": ClusterProfile(
+                software_store=SoftwareStoreConfig(local_dir=str(sw_dir)),
+            )
+        }
+    )
+    save_config(cfg, cfg_file)
+    work_dir = tmp_path / "calc"
+    work_dir.mkdir()
+    (work_dir / "h2o.inp").write_text("! pal4\n%maxcore 4000\n")
+    (work_dir / "extra_dir").mkdir()
+    monkeypatch.chdir(work_dir)
+
+    res = runner.invoke(
+        app,
+        [
+            "gen",
+            "orca",
+            "--artifact",
+            "orca-6.1.1.sif",
+            "--mode",
+            "single",
+            "--scheduler-options",
+            "--account=chem",
+            "--scheduler-options",
+            "--exclude=mcurie04",
+            "--send-dir",
+            "extra_dir",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    script_text = (work_dir / "cjobs_h2o.sh").read_text()
+    assert "#SBATCH --account=chem" in script_text
+    assert "#SBATCH --exclude=mcurie04" in script_text
+    assert 'if [[ -d "$localDir/extra_dir" ]]; then' in script_text
+    assert 'cp -r "$localDir/extra_dir" "$jobDir/"' in script_text
+
+
+def test_validate_scheduler_option_integrity() -> None:
+    from cjobs.generator.builder import validate_scheduler_option
+
+    assert validate_scheduler_option("  --account=chem  ") == "--account=chem"
+    assert validate_scheduler_option("-A chem") == "-A chem"
+    for bad in ["", "   ", "--a\nrm -rf /", "--a\rfoo", "--a\x00b", "#SBATCH --qos=x", "#PBS -A x", "account=chem"]:
+        with pytest.raises(GenerationError):
+            validate_scheduler_option(bad)

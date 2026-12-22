@@ -17,4 +17,7 @@
 {% if mode == "array" -%}
 #SBATCH --array=1-{{ num_inputs }}
 {% endif -%}
+{% for opt in scheduler_options -%}
+#SBATCH {{ opt }}
+{% endfor -%}
 #SBATCH --signal=B:TERM@60

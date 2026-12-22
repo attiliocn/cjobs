@@ -154,10 +154,13 @@ Supported modes: `single`, `array`, `massive`.
 cjobs gen orca --artifact orca611 --mode array --name dlpno_batch
 
 # Generate and submit directly (respecting --partition / profile defaults)
-cjobs submit orca --artifact orca611 --mode array --name dlpno_batch --partition normal
+cjobs gen orca --artifact orca611 --mode array --name dlpno_batch --partition normal --submit
+
+# Pass raw scheduler directives and stage extra directories
+cjobs gen orca --artifact orca611 --scheduler-options "--account=chem" --send-dir params
 
 # Validate without writing files or submitting
-cjobs submit orca --artifact orca611 --dry-run
+cjobs gen orca --artifact orca611 --dry-run
 
 # Gaussian, xTB, CREST examples
 cjobs gen gaussian mol.gjf --artifact g16 -c 8 -m 32 -t 48 --mode single
@@ -172,7 +175,7 @@ pyproject.toml
 README.md
 AGENTS.md
 src/cjobs/
-  cli.py                 # Typer CLI (init, doctor, probe, config, software, gen, submit)
+  cli.py                 # Typer CLI (init, doctor, probe, profiles, software, sample, gen)
   config/                # Pydantic models, TOML store, init wizard, doctor checks
   probe/                 # Automated login-node & compute-node cluster probing
   software/              # Login-node artifact manager/rclone sync + software recipes

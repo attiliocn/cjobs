@@ -43,6 +43,31 @@ class JobSpec:
     extra_flags: str = ""
     standalone: bool = False
     additional_files: list[tuple[str, str]] = field(default_factory=list)
+    additional_dirs: list[str] = field(default_factory=list)
+    scheduler_options: list[str] = field(default_factory=list)
+
+
+def validate_scheduler_option(raw: str) -> str:
+    """Validate a raw pass-through directive for #SBATCH / #PBS headers."""
+    if "\n" in raw or "\r" in raw or "\x00" in raw:
+        raise GenerationError(
+            "Invalid scheduler option: must not contain newlines or NUL characters."
+        )
+    opt = raw.strip()
+    if not opt:
+        raise GenerationError("Invalid scheduler option: value cannot be empty.")
+    upper = opt.upper()
+    if upper.startswith("#SBATCH") or upper.startswith("#PBS"):
+        raise GenerationError(
+            f"Invalid scheduler option '{opt}': omit the '#SBATCH'/'#PBS' prefix "
+            "(cjobs adds it automatically)."
+        )
+    if not opt.startswith("-"):
+        raise GenerationError(
+            f"Invalid scheduler option '{opt}': directive must start with '-' "
+            "(e.g. '--account=chem' for Slurm or '-A chem' for PBS)."
+        )
+    return opt
 
 
 @dataclass(frozen=True)
@@ -97,6 +122,11 @@ def _validate_spec(spec: JobSpec) -> None:
             )
         if not inp.is_file():
             raise GenerationError(f"Input file not found: {inp}")
+    for opt in spec.scheduler_options:
+        validate_scheduler_option(opt)
+    for dname in spec.additional_dirs:
+        if not dname.strip() or "\n" in dname or "\r" in dname or "\x00" in dname:
+            raise GenerationError(f"Invalid directory name for --send-dir: '{dname}'.")
 
 
 def _write_csv(csv_path: Path, input_names: list[str]) -> None:
@@ -149,6 +179,8 @@ def generate_jobs(spec: JobSpec, *, write_files: bool = True) -> GeneratedBatch:
         "artifact_kind": spec.artifact.kind,
         "module_load": list(spec.profile.containers.module_load),
         "additional_files": list(spec.additional_files),
+        "additional_dirs": [d.strip().rstrip("/") for d in spec.additional_dirs],
+        "scheduler_options": [validate_scheduler_option(opt) for opt in spec.scheduler_options],
         "needs_gauss_scrdir": recipe.needs_gauss_scrdir,
         "num_threads": num_threads,
         "omp_stacksize": recipe.omp_stacksize,
