@@ -55,7 +55,8 @@ def test_fetch_remote_version_and_errors() -> None:
         fetch_remote_version("refactor", opener=_opener_returning("nothing here"))
 
     def _http_404(url, timeout=None):
-        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        full_url = url.full_url if hasattr(url, "full_url") else url
+        raise urllib.error.HTTPError(full_url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
 
     with pytest.raises(UpdateError, match="private"):
         fetch_remote_version("refactor", opener=_http_404)

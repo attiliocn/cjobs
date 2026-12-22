@@ -46,7 +46,7 @@ def parse_version(text: str) -> tuple[int, int, int]:
 
 
 def remote_version_url(ref: str) -> str:
-    return f"https://raw.githubusercontent.com/{REPO}/{ref}/src/cjobs/__init__.py"
+    return f"https://api.github.com/repos/{REPO}/contents/src/cjobs/__init__.py?ref={ref}"
 
 
 def install_spec(ref: str) -> str:
@@ -60,10 +60,18 @@ def fetch_remote_version(
     timeout: float = 5.0,
     opener: Callable[..., object] = urllib.request.urlopen,
 ) -> str:
-    """Read `__version__` from the remote repository without cloning (short timeout)."""
+    """Read `__version__` from the remote repository via GitHub API (avoids 5m raw CDN cache)."""
     url = remote_version_url(ref)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github.raw",
+            "User-Agent": f"cjobs/{__version__}",
+            "Cache-Control": "no-cache",
+        },
+    )
     try:
-        with opener(url, timeout=timeout) as response:  # type: ignore[operator]
+        with opener(req, timeout=timeout) as response:  # type: ignore[operator]
             body = response.read().decode("utf-8", errors="replace")  # type: ignore[attr-defined]
     except urllib.error.HTTPError as exc:
         hint = " (repository may be private or the ref does not exist)" if exc.code == 404 else ""
