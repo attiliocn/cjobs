@@ -918,7 +918,7 @@ def _run_gen_or_submit(
     software: str,
     inputs: list[Path] | None,
     artifact: str | None,
-    mode: JobMode,
+    mode: JobMode | None,
     name: str | None,
     cores: int | None,
     mem_gb: int | None,
@@ -974,6 +974,10 @@ def _run_gen_or_submit(
                 f"No input files found (pattern '{recipe.default_input_glob}') in {work_dir}."
             )
 
+        resolved_mode: JobMode = (
+            mode if mode is not None else ("single" if len(input_paths) == 1 else "array")
+        )
+
         # Auto-detect ORCA resources when cores or mem_gb are omitted
         resolved_cores = cores
         resolved_mem_gb = mem_gb
@@ -999,10 +1003,10 @@ def _run_gen_or_submit(
         resolved_time = time_hours if time_hours is not None else prof.default_walltime_hours
         if name:
             resolved_name = name
-        elif mode == "single" and len(input_paths) == 1:
+        elif resolved_mode == "single" and len(input_paths) == 1:
             resolved_name = input_paths[0].stem
-        elif mode in ("array", "sequential"):
-            resolved_name = f"{mode}-{recipe.name}"
+        elif resolved_mode in ("array", "sequential"):
+            resolved_name = f"{resolved_mode}-{recipe.name}"
         else:
             resolved_name = input_paths[0].stem
 
@@ -1034,7 +1038,7 @@ def _run_gen_or_submit(
             profile=prof,
             artifact=resolved_artifact,
             software=recipe.name,
-            mode=mode,
+            mode=resolved_mode,
             inputs=input_paths,
             work_dir=work_dir,
             job_name=resolved_name,
@@ -1051,7 +1055,7 @@ def _run_gen_or_submit(
         )
         existing_controls: list[Path] = []
         if not dry_run:
-            if mode == "single":
+            if resolved_mode == "single":
                 for inp in input_paths:
                     p = work_dir / f"cjobs_{inp.stem}.sh"
                     if p.exists():
@@ -1182,10 +1186,10 @@ GenArtifactOpt = Annotated[
     ),
 ]
 GenModeOpt = Annotated[
-    JobMode,
+    JobMode | None,
     typer.Option(
         "--mode",
-        help="Job mode: single, array, or sequential.",
+        help="Job mode: single, array, or sequential (default: single for 1 input, array for multiple).",
         rich_help_panel=PANEL_GEN_JOB,
     ),
 ]
@@ -1296,7 +1300,7 @@ GenConfigOpt = Annotated[
 def gen_orca_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
-    mode: GenModeOpt = "array",
+    mode: GenModeOpt = None,
     name: GenNameOpt = None,
     submit: GenSubmitOpt = False,
     dry_run: GenDryRunOpt = False,
@@ -1356,7 +1360,7 @@ def gen_orca_cmd(
 def gen_gaussian_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
-    mode: GenModeOpt = "array",
+    mode: GenModeOpt = None,
     name: GenNameOpt = None,
     submit: GenSubmitOpt = False,
     dry_run: GenDryRunOpt = False,
@@ -1400,7 +1404,7 @@ def gen_gaussian_cmd(
 def gen_xtb_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
-    mode: GenModeOpt = "array",
+    mode: GenModeOpt = None,
     name: GenNameOpt = None,
     submit: GenSubmitOpt = False,
     dry_run: GenDryRunOpt = False,
@@ -1461,7 +1465,7 @@ def gen_xtb_cmd(
 def gen_crest_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
-    mode: GenModeOpt = "array",
+    mode: GenModeOpt = None,
     name: GenNameOpt = None,
     submit: GenSubmitOpt = False,
     dry_run: GenDryRunOpt = False,

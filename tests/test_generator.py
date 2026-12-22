@@ -334,3 +334,52 @@ def test_cli_gen_default_names_warn_overwrite_and_block_outputs(
     assert res_blk.exit_code != 0
     assert "Output file already exists" in res_blk.output
     assert "w1.tar.gz" in res_blk.output
+
+
+def test_cli_gen_default_mode_single_for_one_input_array_for_multiple(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    (sw_dir / "orca-6.1.1.sif").write_text("dummy")
+    cfg_file = tmp_path / "config.toml"
+    cfg = CjobsConfig(
+        profiles={
+            "default": ClusterProfile(
+                software_store=SoftwareStoreConfig(local_dir=str(sw_dir)),
+            )
+        }
+    )
+    save_config(cfg, cfg_file)
+    work_dir = tmp_path / "calc"
+    work_dir.mkdir()
+    (work_dir / "only.inp").write_text("! pal4\n%maxcore 4000\n")
+    monkeypatch.chdir(work_dir)
+
+    res_one = runner.invoke(
+        app,
+        ["gen", "orca", "--artifact", "orca-6.1.1.sif", "only.inp", "--config", str(cfg_file)],
+    )
+    assert res_one.exit_code == 0, res_one.output
+    assert (work_dir / "cjobs_only.sh").is_file()
+    assert not (work_dir / "cjobs_only.csv").exists()
+    assert "#SBATCH --array=" not in (work_dir / "cjobs_only.sh").read_text()
+
+    (work_dir / "second.inp").write_text("! pal4\n%maxcore 4000\n")
+    res_many = runner.invoke(
+        app,
+        [
+            "gen",
+            "orca",
+            "--artifact",
+            "orca-6.1.1.sif",
+            "only.inp",
+            "second.inp",
+            "--config",
+            str(cfg_file),
+        ],
+    )
+    assert res_many.exit_code == 0, res_many.output
+    assert (work_dir / "cjobs_array-orca.sh").is_file()
+    assert (work_dir / "cjobs_array-orca.csv").is_file()
+    assert "#SBATCH --array=1-2" in (work_dir / "cjobs_array-orca.sh").read_text()
