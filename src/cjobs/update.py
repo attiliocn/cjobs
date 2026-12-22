@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -96,8 +95,23 @@ def is_uv_tool_install() -> bool:
     return f"{os.sep}uv{os.sep}tools{os.sep}" in sys.prefix
 
 
+def build_update_command(uv_bin: str, ref: str = DEFAULT_REF) -> list[str]:
+    """Build the `uv tool install` command matching the running Python minor version."""
+    python_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+    return [
+        uv_bin,
+        "tool",
+        "install",
+        "--reinstall",
+        "--force",
+        "--python",
+        python_ver,
+        install_spec(ref),
+    ]
+
+
 def perform_update(ref: str = DEFAULT_REF) -> int:
-    """Reinstall cjobs through uv, streaming uv's own output so the user sees progress."""
+    """Replace this process with `uv tool install` so no tool-env files remain open on NFS."""
     uv_bin = shutil.which("uv")
     if not uv_bin:
         raise UpdateError(f"'uv' not found in PATH. Install it first: {UV_INSTALL_DOCS}")
@@ -106,5 +120,7 @@ def perform_update(ref: str = DEFAULT_REF) -> int:
             "This cjobs is not installed via 'uv tool install' (development checkout?); "
             "update it with git/uv sync instead."
         )
-    cmd = [uv_bin, "tool", "install", "--reinstall", install_spec(ref)]
-    return subprocess.run(cmd, check=False).returncode
+    cmd = build_update_command(uv_bin, ref)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(uv_bin, cmd)

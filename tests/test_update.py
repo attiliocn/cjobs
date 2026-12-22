@@ -120,3 +120,35 @@ def test_cli_update_up_to_date_and_offline(monkeypatch) -> None:
     monkeypatch.setattr("cjobs.cli.check_for_update", _offline)
     res_off = runner.invoke(app, ["update", "--check"])
     assert res_off.exit_code == 1
+
+
+def test_perform_update_execs_uv_with_matching_python(monkeypatch) -> None:
+    import sys
+
+    from cjobs.update import perform_update
+
+    monkeypatch.setattr("cjobs.update.shutil.which", lambda name: "/usr/bin/uv")
+    monkeypatch.setattr("cjobs.update.is_uv_tool_install", lambda: True)
+    monkeypatch.delenv("CJOBS_UPDATE_SPEC", raising=False)
+
+    captured: list[tuple[str, list[str]]] = []
+
+    def _fake_execv(path: str, args: list[str]) -> None:
+        captured.append((path, args))
+
+    monkeypatch.setattr("cjobs.update.os.execv", _fake_execv)
+    perform_update("refactor")
+
+    assert len(captured) == 1
+    path, args = captured[0]
+    assert path == "/usr/bin/uv"
+    assert args == [
+        "/usr/bin/uv",
+        "tool",
+        "install",
+        "--reinstall",
+        "--force",
+        "--python",
+        f"{sys.version_info.major}.{sys.version_info.minor}",
+        "git+https://github.com/attiliocn/cjobs.git@refactor",
+    ]
