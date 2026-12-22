@@ -17,7 +17,7 @@ from cjobs.schedulers import format_walltime_hhmmss, get_scheduler_backend
 from cjobs.software.manager import ResolvedArtifact
 from cjobs.software.recipes import get_recipe
 
-JobMode = Literal["single", "array", "massive"]
+JobMode = Literal["single", "array", "sequential"]
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 

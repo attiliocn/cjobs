@@ -1146,7 +1146,7 @@ GenModeOpt = Annotated[
     JobMode,
     typer.Option(
         "--mode",
-        help="Job mode: single, array, or massive.",
+        help="Job mode: single, array, or sequential.",
         rich_help_panel=PANEL_GEN_JOB,
     ),
 ]

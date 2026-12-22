@@ -124,7 +124,7 @@ clean_job() {
     echo "LOG: Cleanup finished."
 }
 
-{% if mode in ("array", "massive") %}
+{% if mode in ("array", "sequential") %}
 # ----------------------------------------------------------------------------
 # get_csv_element
 # Return column $3 from 1-based row $2 of a headerless CSV file.

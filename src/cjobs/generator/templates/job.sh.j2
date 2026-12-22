@@ -138,7 +138,7 @@ run_single_input() {
     fi
 {% endfor %}
 
-{% if scheduler == "slurm" and mode != "massive" -%}
+{% if scheduler == "slurm" and mode != "sequential" -%}
     local slurm_output_final="$localDir/${basename}_${job_id_resolved}.stdout"
     if [[ -f "$slurm_output" ]]; then
         mv "$slurm_output" "$slurm_output_final" 2>/dev/null && echo "LOG: Slurm output renamed: $slurm_output_final" || true
@@ -210,12 +210,12 @@ selected_input="$(get_csv_element "$csvFile" "${{ '{' }}{{ array_task_var }}:-1}
 echo "LOG: Selected array input: $selected_input"
 run_single_input "$selected_input"
 overall_status=$?
-{% elif mode == "massive" -%}
+{% elif mode == "sequential" -%}
 overall_status=0
 num_jobs={{ num_inputs }}
 for ((row_idx = 1; row_idx <= num_jobs; row_idx++)); do
     selected_input="$(get_csv_element "$csvFile" "$row_idx" 2)"
-    echo "LOG: [Massive $row_idx/$num_jobs] Selected input: $selected_input"
+    echo "LOG: [Sequential $row_idx/$num_jobs] Selected input: $selected_input"
     if ! run_single_input "$selected_input"; then
         overall_status=1
     fi

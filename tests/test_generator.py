@@ -39,7 +39,7 @@ def _assert_valid_bash(script_path: Path) -> None:
 
 
 @pytest.mark.parametrize("scheduler", ["slurm", "pbs-pro"])
-@pytest.mark.parametrize("mode", ["single", "array", "massive"])
+@pytest.mark.parametrize("mode", ["single", "array", "sequential"])
 @pytest.mark.parametrize("software", ["orca", "gaussian", "xtb", "crest"])
 def test_generate_all_combinations_valid_bash(
     tmp_path: Path,
@@ -98,7 +98,7 @@ def test_generate_all_combinations_valid_bash(
         else:
             assert "#PBS -l select=1:ncpus=4:mem=32gb" in text
 
-    if mode in ("array", "massive"):
+    if mode in ("array", "sequential"):
         assert batch.csv_file is not None
         assert batch.csv_file.read_text() == f"1,mol1{ext}\n2,mol2{ext}\n"
 

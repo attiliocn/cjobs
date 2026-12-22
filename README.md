@@ -146,7 +146,7 @@ modifications are in [`src/cjobs/samples/data/ATTRIBUTION.md`](src/cjobs/samples
 
 Supported software recipes in `v0.1.0`: `orca`, `gaussian`, `xtb`, `crest`.  
 Supported schedulers: `slurm`, `pbs-pro`.  
-Supported modes: `single`, `array`, `massive`.
+Supported modes: `single`, `array`, `sequential`.
 
 ```bash
 # ORCA array job: auto-discovers *.inp in natural order, reads %pal/%maxcore,
@@ -190,7 +190,7 @@ tests/
   test_software.py       # Artifact registry & /scratch guard tests
   test_samples.py        # Bundled sample XYZ integrity & `cj sample` CLI tests
   test_generator.py      # Jinja2 rendering, bash -n / shellcheck, CLI tests
-  test_runtime_bash.py   # Local Bash runtime simulation (success, failure, SIGTERM trap, tar failure, massive)
+  test_runtime_bash.py   # Local Bash runtime simulation (success, failure, SIGTERM trap, tar failure, sequential)
 ```
 
 ## Roadmap (Future — `v0.5.0+`)

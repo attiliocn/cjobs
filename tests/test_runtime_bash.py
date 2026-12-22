@@ -260,7 +260,7 @@ def test_runtime_tar_failure_preserves_scratch_and_removes_partial_archive(tmp_p
     assert (scratch_root / "jobs" / "104" / "safe" / "safe.out").is_file()
 
 
-def test_runtime_massive_mode_runs_and_archives_multiple_inputs(tmp_path: Path) -> None:
+def test_runtime_sequential_mode_runs_and_archives_multiple_inputs(tmp_path: Path) -> None:
     profile, scratch_root = _make_profile(tmp_path)
     work_dir = tmp_path / "work"
     work_dir.mkdir()
@@ -270,7 +270,7 @@ def test_runtime_massive_mode_runs_and_archives_multiple_inputs(tmp_path: Path) 
     inp2.write_text("! pal2\n%maxcore 2000\n")
 
     fake_orca = _make_fake_orca_binary(
-        tmp_path / "home_software" / "fake-orca-massive",
+        tmp_path / "home_software" / "fake-orca-sequential",
         'echo "ORCA TERMINATED NORMALLY"\nexit 0\n',
     )
     spec = JobSpec(
@@ -278,7 +278,7 @@ def test_runtime_massive_mode_runs_and_archives_multiple_inputs(tmp_path: Path) 
         profile=profile,
         artifact=ResolvedArtifact(alias=None, software="orca", kind="binary", path=fake_orca),
         software="orca",
-        mode="massive",
+        mode="sequential",
         inputs=[inp1, inp2],
         work_dir=work_dir,
         job_name="mass",
