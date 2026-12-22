@@ -70,6 +70,10 @@ def test_completion_options_in_addins_panel() -> None:
     "args",
     [
         ["gen"],
+        ["gen", "orca"],
+        ["gen", "gaussian"],
+        ["gen", "xtb"],
+        ["gen", "crest"],
         ["profiles", "use"],
         ["software", "add"],
         ["software", "add", "artifact"],

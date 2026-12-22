@@ -1253,7 +1253,7 @@ GenConfigOpt = Annotated[
 ]
 
 
-@gen_app.command("orca")
+@gen_app.command("orca", no_args_is_help=True)
 def gen_orca_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
@@ -1313,7 +1313,7 @@ def gen_orca_cmd(
     )
 
 
-@gen_app.command("gaussian")
+@gen_app.command("gaussian", no_args_is_help=True)
 def gen_gaussian_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
@@ -1357,7 +1357,7 @@ def gen_gaussian_cmd(
     )
 
 
-@gen_app.command("xtb")
+@gen_app.command("xtb", no_args_is_help=True)
 def gen_xtb_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
@@ -1418,7 +1418,7 @@ def gen_xtb_cmd(
     )
 
 
-@gen_app.command("crest")
+@gen_app.command("crest", no_args_is_help=True)
 def gen_crest_cmd(
     inputs: GenInputsArg = None,
     artifact: GenArtifactOpt = None,
