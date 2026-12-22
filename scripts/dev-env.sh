@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
 # Local development environment for cjobs.
 #
-# Usage:  source scripts/dev-env.sh   (bash or zsh)
-#
-# It also works when symlinked into any working directory, for example:
-#   mkdir -p ~/testing && ln -s <repo>/scripts/dev-env.sh ~/testing/init.sh
-#   source ~/testing/init.sh
-# When loaded through a symlink, CJOBS_DEV_DIR (and the default CJOBS_CONFIG)
-# points to the directory containing the symlink.
+# Usage:  source /path/to/cjobs/scripts/dev-env.sh   (bash or zsh)
 #
 # Exports:
-#   CJOBS_REPO_ROOT  repository root (resolved from the real script path)
-#   CJOBS_DEV_DIR    local working directory (default: symlink directory when
-#                    loaded through a symlink, otherwise current directory)
+#   CJOBS_REPO_ROOT  repository root
+#   CJOBS_DEV_DIR    local working directory (default: current directory)
 #   CJOBS_CONFIG     config.toml path (default: $CJOBS_DEV_DIR/config.toml)
 # Defines:
 #   cjdev [args...]  -> `uv run --project <repo> --quiet cjobs`
@@ -37,41 +30,17 @@ if [ "$_cjobs_sourced" -ne 1 ]; then
     exit 1
 fi
 
-# Path used in the source call (may be a symlink) and real script path.
 if [ -n "${ZSH_VERSION:-}" ]; then
     _cjobs_src="${(%):-%N}"
 else
     _cjobs_src="${BASH_SOURCE[0]}"
 fi
 
-_cjobs_resolve_real() {
-    local target="$1" dir link target_dir
-    while [ -L "$target" ]; do
-        dir="$(cd "$(dirname "$target")" && pwd -P)"
-        link="$(readlink "$target")"
-        case "$link" in
-            /*) target="$link" ;;
-            *) target="$dir/$link" ;;
-        esac
-    done
-    target_dir="$(cd "$(dirname "$target")" && pwd -P)"
-    printf '%s/%s' "$target_dir" "$(basename "$target")"
-}
-
-_cjobs_real="$(_cjobs_resolve_real "$_cjobs_src")"
-_cjobs_real_dir="$(cd "$(dirname "$_cjobs_real")" && pwd -P)"
-export CJOBS_REPO_ROOT="$(cd "$_cjobs_real_dir/.." && pwd -P)"
-
-if [ -L "$_cjobs_src" ]; then
-    _cjobs_dev_default="$(cd "$(dirname "$_cjobs_src")" && pwd -P)"
-else
-    _cjobs_dev_default="$(pwd -P)"
-fi
-
-export CJOBS_DEV_DIR="${CJOBS_DEV_DIR:-$_cjobs_dev_default}"
+_cjobs_script_dir="$(cd "$(dirname "$_cjobs_src")" && pwd -P)"
+export CJOBS_REPO_ROOT="$(cd "$_cjobs_script_dir/.." && pwd -P)"
+export CJOBS_DEV_DIR="${CJOBS_DEV_DIR:-$(pwd -P)}"
 export CJOBS_CONFIG="${CJOBS_CONFIG:-$CJOBS_DEV_DIR/config.toml}"
-unset -f _cjobs_resolve_real
-unset _cjobs_src _cjobs_real _cjobs_real_dir _cjobs_dev_default _cjobs_sourced
+unset _cjobs_src _cjobs_script_dir _cjobs_sourced
 
 # An older version created an alias; in interactive shells an alias takes
 # precedence over a function and would keep calling the old command.
