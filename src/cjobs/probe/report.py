@@ -53,14 +53,14 @@ def build_probe_report(
 
     if compute is not None:
         container_runtime: ContainerRuntime = compute.container_runtime
-    elif login.tools.get("apptainer"):
-        container_runtime = "apptainer"
     elif login.tools.get("singularity"):
         container_runtime = "singularity"
+    elif login.tools.get("apptainer"):
+        container_runtime = "apptainer"
     else:
         container_runtime = "none"
         notes.append(
-            "Neither apptainer nor singularity was found in PATH; set containers.module_load if provided via modules."
+            "Neither singularity nor apptainer was found in PATH; set containers.module_load if provided via modules."
         )
 
     login_scratch = next(
@@ -95,19 +95,56 @@ def build_probe_report(
         if login_scratch.is_shared_fs:
             topology = "shared"
             notes.append(
-                f"Login-node scratch uses '{login_scratch.fs_type}'; run 'cjobs probe --compute' to verify from a compute node."
+                f"Login-node scratch uses '{login_scratch.fs_type}'; run 'cjobs probe start --compute' to verify from a compute node."
             )
         else:
             topology = "node-local"
             notes.append(
-                "Inferred node-local scratch from login node; run 'cjobs probe --compute' to verify on compute nodes."
+                "Inferred node-local scratch from login node; run 'cjobs probe start --compute' to verify on compute nodes."
             )
     else:
         direct_access = False
         notes.append(
             f"Scratch path '{scratch_base}' not visible on login node (direct_access=false); "
-            "run 'cjobs probe --compute' to inspect compute-node scratch."
+            "run 'cjobs probe start --compute' to inspect compute-node scratch."
         )
+
+    scfg = login.scheduler_config
+    task_plugin = scfg.get("TaskPlugin", "")
+    proctrack = scfg.get("ProctrackType", "")
+    if "cgroup" in task_plugin.lower() or "affinity" in task_plugin.lower() or "cgroup" in proctrack.lower():
+        notes.append(
+            f"Slurm CPU binding/cgroups detected (TaskPlugin={task_plugin or 'n/a'}, "
+            f"ProctrackType={proctrack or 'n/a'}); OpenMP jobs (Gaussian/xTB/CREST) may benefit from "
+            "--ntasks=1 --cpus-per-task=N."
+        )
+    if scfg.get("DefMemPerCPU") or scfg.get("MaxMemPerCPU"):
+        notes.append(
+            f"Slurm reports per-CPU memory policy (DefMemPerCPU={scfg.get('DefMemPerCPU', 'n/a')}, "
+            f"MaxMemPerCPU={scfg.get('MaxMemPerCPU', 'n/a')}); verify --mem vs --mem-per-cpu if a job is rejected."
+        )
+
+    if compute is not None:
+        if (
+            compute.whoami_ok is False
+            or compute.getent_passwd_ok is False
+            or compute.getent_group_ok is False
+        ):
+            notes.append(
+                f"NSS/SSSD identity lookup failed on compute node {compute.hostname} "
+                f"(uid={compute.uid or '?'}, whoami_ok={compute.whoami_ok}, "
+                f"getent_passwd_ok={compute.getent_passwd_ok}, getent_group_ok={compute.getent_group_ok}); "
+                "Singularity/Apptainer will fail with 'unknown userid'. Escalate to cluster admins."
+            )
+        if compute.container_error:
+            notes.append(
+                f"Container runtime '{compute.container_runtime}' failed '--version' on compute node: "
+                f"{compute.container_error}"
+            )
+        if compute.home_writable is False:
+            notes.append("HOME was not writable on the compute node.")
+        if compute.submit_dir_writable is False:
+            notes.append("Submit directory ($SLURM_SUBMIT_DIR/$PBS_O_WORKDIR) was not writable on the compute node.")
 
     return ClusterProbeReport(
         login=login,
@@ -188,7 +225,7 @@ def render_markdown_report(
         "Apply automatically with:",
         "",
         "```bash",
-        f"cjobs probe --save-profile {prof_name}",
+        f"cjobs probe start --save-profile {prof_name}",
         "```",
         "",
         "Or copy/adjust this TOML snippet directly into `~/.config/cjobs/config.toml`:",
@@ -210,7 +247,7 @@ def render_markdown_report(
                 "> **Tip:** Run a compute-node probe to confirm scratch topology (`shared` vs `node-local`), "
                 "container runtime on compute nodes, and outbound internet access:",
                 ">",
-                f"> `cjobs probe --compute{part_hint} --save-profile {prof_name}`",
+                f"> `cjobs probe start --compute{part_hint} --save-profile {prof_name}`",
                 "",
             ]
         )
@@ -269,6 +306,19 @@ def render_markdown_report(
             lines.append(f"- `{remote}`")
         lines.append("")
 
+    if report.login.scheduler_config:
+        lines.extend(
+            [
+                "## Scheduler Policy (`scontrol show config`)",
+                "",
+                "| Key | Value |",
+                "|---|---|",
+            ]
+        )
+        for key, val in sorted(report.login.scheduler_config.items()):
+            lines.append(f"| `{key}` | `{val}` |")
+        lines.append("")
+
     if report.compute is not None:
         c = report.compute
         lines.extend(
@@ -278,13 +328,19 @@ def render_markdown_report(
                 f"- **Hostname:** `{c.hostname}`",
                 f"- **CPUs:** `{c.cpus}` | **RAM:** `{c.mem_total_mb} MB` | **`/dev/shm`:** `{c.shm_size_mb} MB`",
                 f"- **Scratch:** `{c.scratch_path}` (`{c.scratch_fs_type or 'unknown'}`, writable=`{c.scratch_writable}`)",
+                f"- **Writable checks:** `$HOME`=`{c.home_writable}` | submit_dir=`{c.submit_dir_writable}`",
+                f"- **Identity (NSS/SSSD):** uid=`{c.uid or '?'}` gid=`{c.gid or '?'}` "
+                f"USER=`{c.env_user or 'unset'}` HOME=`{c.env_home or 'unset'}` "
+                f"whoami_ok=`{c.whoami_ok}` getent_passwd_ok=`{c.getent_passwd_ok}` getent_group_ok=`{c.getent_group_ok}`",
                 f"- **Sentinel visible from login node:** `{c.sentinel_visible_from_login}`",
                 f"- **Container runtime:** `{c.container_runtime}` ({c.container_version or 'n/a'})",
                 f"- **Outbound internet:** `{c.outbound_internet}`",
                 f"- **`$TMPDIR`:** `{c.tmpdir or 'unset'}` | **`ulimit -s`:** `{c.ulimit_stack}`",
-                "",
             ]
         )
+        if c.container_error:
+            lines.append(f"- **Container runtime error:** `{c.container_error}`")
+        lines.append("")
 
     if report.notes:
         lines.extend(["## Diagnostic Notes", ""])

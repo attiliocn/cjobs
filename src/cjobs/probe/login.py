@@ -75,6 +75,36 @@ def parse_slurm_sinfo(stdout: str) -> list[PartitionInfo]:
     return partitions
 
 
+_SCONTROL_CONFIG_KEYS = frozenset(
+    {
+        "TaskPlugin",
+        "ProctrackType",
+        "SelectType",
+        "SelectTypeParameters",
+        "DefMemPerCPU",
+        "MaxMemPerCPU",
+        "DefMemPerNode",
+        "MaxMemPerNode",
+        "MpiDefault",
+        "SchedulerType",
+    }
+)
+
+
+def parse_slurm_scontrol_config(stdout: str) -> dict[str, str]:
+    """Extract relevant scheduling/policy keys from `scontrol show config` output."""
+    result: dict[str, str] = {}
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if key in _SCONTROL_CONFIG_KEYS:
+            result[key] = val.strip()
+    return result
+
+
 def parse_pbs_queues(stdout: str) -> list[PartitionInfo]:
     """Parse `qstat -Qf` output into basic PartitionInfo records."""
     partitions: list[PartitionInfo] = []
@@ -155,6 +185,7 @@ def probe_login_node(*, scratch_candidates: list[str] | None = None) -> LoginNod
 
     scheduler = "unknown"
     scheduler_version = ""
+    scheduler_config: dict[str, str] = {}
     partitions: list[PartitionInfo] = []
 
     if tools.get("sbatch"):
@@ -165,6 +196,10 @@ def probe_login_node(*, scratch_candidates: list[str] | None = None) -> LoginNod
         rc, out, _ = _run_cmd(["sinfo", "-h", "-o", "%P|%D|%c|%m|%d|%l|%G"])
         if rc == 0:
             partitions = parse_slurm_sinfo(out)
+        if tools.get("scontrol"):
+            rc, out, _ = _run_cmd(["scontrol", "show", "config"])
+            if rc == 0:
+                scheduler_config = parse_slurm_scontrol_config(out)
     elif tools.get("qsub"):
         scheduler = "pbs-pro"
         rc, out, _ = _run_cmd(["qstat", "--version"])
@@ -210,4 +245,5 @@ def probe_login_node(*, scratch_candidates: list[str] | None = None) -> LoginNod
         tools=tools,
         rclone_remotes=rclone_remotes,
         has_environment_modules=has_modules,
+        scheduler_config=scheduler_config,
     )

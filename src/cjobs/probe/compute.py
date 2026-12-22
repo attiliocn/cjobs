@@ -86,12 +86,33 @@ def render_compute_probe_script(
             "",
             'CT_RUNTIME="none"',
             'CT_VERSION=""',
-            "if command -v apptainer >/dev/null 2>&1; then",
-            '    CT_RUNTIME="apptainer"',
-            '    CT_VERSION="$(apptainer --version 2>/dev/null || true)"',
-            "elif command -v singularity >/dev/null 2>&1; then",
+            'CT_ERROR=""',
+            "if command -v singularity >/dev/null 2>&1; then",
             '    CT_RUNTIME="singularity"',
-            '    CT_VERSION="$(singularity --version 2>/dev/null || true)"',
+            '    CT_RAW="$(singularity --version 2>&1)" && CT_VERSION="$CT_RAW" || CT_ERROR="$CT_RAW"',
+            "elif command -v apptainer >/dev/null 2>&1; then",
+            '    CT_RUNTIME="apptainer"',
+            '    CT_RAW="$(apptainer --version 2>&1)" && CT_VERSION="$CT_RAW" || CT_ERROR="$CT_RAW"',
+            "fi",
+            'CT_VERSION="$(printf \'%s\' "$CT_VERSION" | tr \'\\n\\r\' \'  \')"',
+            'CT_ERROR="$(printf \'%s\' "$CT_ERROR" | tr \'\\n\\r\' \'  \')"',
+            "",
+            'UID_VAL="$(id -u 2>/dev/null || echo "")"',
+            'GID_VAL="$(id -g 2>/dev/null || echo "")"',
+            'ENV_USER="${USER:-}"',
+            'ENV_HOME="${HOME:-}"',
+            'WHOAMI_OK=0; whoami >/dev/null 2>&1 && WHOAMI_OK=1',
+            'GETENT_PASSWD_OK=0; command -v getent >/dev/null 2>&1 && getent passwd "$UID_VAL" >/dev/null 2>&1 && GETENT_PASSWD_OK=1',
+            'GETENT_GROUP_OK=0; command -v getent >/dev/null 2>&1 && getent group "$GID_VAL" >/dev/null 2>&1 && GETENT_GROUP_OK=1',
+            "",
+            "HOME_WRITABLE=0",
+            'if [[ -n "$HOME" && -d "$HOME" ]]; then',
+            f'    touch "$HOME/{sentinel_name}" 2>/dev/null && {{ HOME_WRITABLE=1; rm -f "$HOME/{sentinel_name}" 2>/dev/null || true; }}',
+            "fi",
+            'SUBMIT_DIR_VAL="${SLURM_SUBMIT_DIR:-${PBS_O_WORKDIR:-$PWD}}"',
+            "SUBMIT_DIR_WRITABLE=0",
+            'if [[ -n "$SUBMIT_DIR_VAL" && -d "$SUBMIT_DIR_VAL" ]]; then',
+            f'    touch "$SUBMIT_DIR_VAL/{sentinel_name}" 2>/dev/null && {{ SUBMIT_DIR_WRITABLE=1; rm -f "$SUBMIT_DIR_VAL/{sentinel_name}" 2>/dev/null || true; }}',
             "fi",
             "",
             'INET_VAL="unknown"',
@@ -112,8 +133,18 @@ def render_compute_probe_script(
             "SCRATCH_PATH=$SCRATCH_BASE",
             "SCRATCH_FS_TYPE=$SCRATCH_FS",
             "SCRATCH_WRITABLE=$SCRATCH_WRITABLE",
+            "HOME_WRITABLE=$HOME_WRITABLE",
+            "SUBMIT_DIR_WRITABLE=$SUBMIT_DIR_WRITABLE",
             "CONTAINER_RUNTIME=$CT_RUNTIME",
             "CONTAINER_VERSION=$CT_VERSION",
+            "CONTAINER_ERROR=$CT_ERROR",
+            "UID=$UID_VAL",
+            "GID=$GID_VAL",
+            "ENV_USER=$ENV_USER",
+            "ENV_HOME=$ENV_HOME",
+            "WHOAMI_OK=$WHOAMI_OK",
+            "GETENT_PASSWD_OK=$GETENT_PASSWD_OK",
+            "GETENT_GROUP_OK=$GETENT_GROUP_OK",
             "OUTBOUND_INTERNET=$INET_VAL",
             "ULIMIT_STACK=$ULIMIT_STACK",
             "EOF",
@@ -130,6 +161,26 @@ def _to_int(value: str) -> int | None:
         return int(value.strip())
     except (ValueError, AttributeError):
         return None
+
+
+def _to_bool_flag(value: str | None) -> bool | None:
+    if value is None or value == "":
+        return None
+    if value == "1":
+        return True
+    if value == "0":
+        return False
+    return None
+
+
+def _read_tail(path: Path, max_lines: int = 20) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(lines[-max_lines:]).strip()
 
 
 def parse_compute_probe_output(
@@ -163,8 +214,18 @@ def parse_compute_probe_output(
         sentinel_visible_from_login=sentinel_visible_from_login,
         container_runtime=rt,
         container_version=kv.get("CONTAINER_VERSION", ""),
+        container_error=kv.get("CONTAINER_ERROR", ""),
         outbound_internet=inet,
         ulimit_stack=kv.get("ULIMIT_STACK", ""),
+        uid=kv.get("UID", ""),
+        gid=kv.get("GID", ""),
+        env_user=kv.get("ENV_USER", ""),
+        env_home=kv.get("ENV_HOME", ""),
+        whoami_ok=_to_bool_flag(kv.get("WHOAMI_OK")),
+        getent_passwd_ok=_to_bool_flag(kv.get("GETENT_PASSWD_OK")),
+        getent_group_ok=_to_bool_flag(kv.get("GETENT_GROUP_OK")),
+        home_writable=_to_bool_flag(kv.get("HOME_WRITABLE")),
+        submit_dir_writable=_to_bool_flag(kv.get("SUBMIT_DIR_WRITABLE")),
     )
 
 
@@ -279,8 +340,16 @@ def run_compute_probe(
                     # Give filesystem 1s to flush output file after job exits
                     time.sleep(1.0)
                     if not out_path.is_file():
+                        details: list[str] = []
+                        stdout_tail = _read_tail(out_path.with_suffix(".stdout"))
+                        stderr_tail = _read_tail(out_path.with_suffix(".stderr"))
+                        if stdout_tail:
+                            details.append(f"stdout tail:\n{stdout_tail}")
+                        if stderr_tail:
+                            details.append(f"stderr tail:\n{stderr_tail}")
+                        extra = ("\n" + "\n".join(details)) if details else ""
                         raise ComputeProbeError(
-                            f"Compute probe job {job_id} finished without writing output file."
+                            f"Compute probe job {job_id} finished without writing output file.{extra}"
                         )
                     break
                 if time.monotonic() - last_report >= 5.0:

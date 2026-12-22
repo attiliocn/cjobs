@@ -62,6 +62,7 @@ class LoginNodeInfo(BaseModel):
     tools: dict[str, str | None] = Field(default_factory=dict)
     rclone_remotes: list[str] = Field(default_factory=list)
     has_environment_modules: bool = False
+    scheduler_config: dict[str, str] = Field(default_factory=dict)
 
 
 class ComputeProbeInfo(BaseModel):
@@ -76,8 +77,18 @@ class ComputeProbeInfo(BaseModel):
     sentinel_visible_from_login: bool | None = None
     container_runtime: ContainerRuntime = "none"
     container_version: str = ""
+    container_error: str = ""
     outbound_internet: bool | None = None
     ulimit_stack: str = ""
+    uid: str = ""
+    gid: str = ""
+    env_user: str = ""
+    env_home: str = ""
+    whoami_ok: bool | None = None
+    getent_passwd_ok: bool | None = None
+    getent_group_ok: bool | None = None
+    home_writable: bool | None = None
+    submit_dir_writable: bool | None = None
 
 
 class ClusterProbeReport(BaseModel):

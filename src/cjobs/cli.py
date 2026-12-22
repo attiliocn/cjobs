@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -374,7 +376,7 @@ def probe_start(
         typer.Option(
             "--output",
             "-o",
-            help="Write probe logfile to this path (.md or .json). Defaults to ./cjobs_probe_<host>.md.",
+            help="Write probe logfile to this explicit path (.md or .json). Defaults to writing both ./cjobs_probe_<host>_<YYYYMMDD>_<hash>.{md,json}.",
         ),
     ] = None,
     no_file: Annotated[
@@ -434,13 +436,17 @@ def probe_start(
         report.notes.append(f"Compute-node probe did not complete: {compute_warning}")
     profile_slug = save_profile or sanitize_profile_name(report.login.hostname)
 
-    log_target: Path | None = None
     if output is not None:
-        log_target = output
+        targets = [output]
     elif not no_file and not as_json:
-        log_target = Path.cwd() / f"cjobs_probe_{profile_slug}.md"
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        short_hash = uuid.uuid4().hex[:8]
+        stem = f"cjobs_probe_{profile_slug}_{stamp}_{short_hash}"
+        targets = [Path.cwd() / f"{stem}.md", Path.cwd() / f"{stem}.json"]
+    else:
+        targets = []
 
-    if log_target is not None:
+    for log_target in targets:
         if log_target.suffix.lower() == ".json":
             log_target.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
         else:

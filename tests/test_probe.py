@@ -127,7 +127,7 @@ def test_cli_probe_default_logfile_and_save_profile(tmp_path: Path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     cfg_file = tmp_path / "config.toml"
 
-    # Default run without --output must automatically write cjobs_probe_<profile>.md
+    # Default run without --output must automatically write both cjobs_probe_<profile>_<YYYYMMDD>_<hash>.{md,json}
     res = runner.invoke(
         app,
         [
@@ -140,13 +140,20 @@ def test_cli_probe_default_logfile_and_save_profile(tmp_path: Path, monkeypatch)
         ],
     )
     assert res.exit_code == 0, res.output
-    auto_log = tmp_path / "cjobs_probe_localbox.md"
-    assert auto_log.is_file()
+    md_files = list(tmp_path.glob("cjobs_probe_localbox_*_*.md"))
+    json_files = list(tmp_path.glob("cjobs_probe_localbox_*_*.json"))
+    assert len(md_files) == 1
+    assert len(json_files) == 1
+    assert md_files[0].stem == json_files[0].stem
+    auto_log = md_files[0]
     log_text = auto_log.read_text(encoding="utf-8")
     assert "# cjobs Cluster Probe Log" in log_text
     assert "## Suggested `~/.config/cjobs/config.toml`" in log_text
     assert "[profiles.localbox]" in log_text
     assert "## Login-Node Tools" in log_text
+    json_payload = json.loads(json_files[0].read_text(encoding="utf-8"))
+    assert "login" in json_payload
+    assert "inferred_scratch_topology" in json_payload
 
     cfg = load_config(cfg_file)
     assert cfg.active_profile == "localbox"
@@ -202,7 +209,11 @@ def test_cli_probe_runs_compute_by_default_when_scheduler_present(
     res = runner.invoke(app, ["probe", "start"])
     assert res.exit_code == 0, res.output
     assert called == [True]
-    log_text = (tmp_path / "cjobs_probe_headnode.md").read_text(encoding="utf-8")
+    md_files = list(tmp_path.glob("cjobs_probe_headnode_*_*.md"))
+    json_files = list(tmp_path.glob("cjobs_probe_headnode_*_*.json"))
+    assert len(md_files) == 1
+    assert len(json_files) == 1
+    log_text = md_files[0].read_text(encoding="utf-8")
     assert "## Compute-Node Probe" in log_text
     assert "node01" in log_text
 
@@ -222,3 +233,54 @@ def test_cli_probe_runs_compute_by_default_when_scheduler_present(
     fb_data = json.loads(res_fb.stdout)
     assert fb_data["compute"] is None
     assert any("timed out" in n for n in fb_data["notes"])
+
+
+def test_parse_slurm_scontrol_config_and_nss_notes() -> None:
+    from cjobs.probe.login import parse_slurm_scontrol_config
+
+    raw = (
+        "TaskPlugin = task/affinity,task/cgroup\n"
+        "ProctrackType = proctrack/cgroup\n"
+        "DefMemPerCPU = 2000\n"
+        "MaxMemPerCPU = 4000\n"
+        "UnrelatedKey = ignore_me\n"
+    )
+    parsed = parse_slurm_scontrol_config(raw)
+    assert parsed == {
+        "TaskPlugin": "task/affinity,task/cgroup",
+        "ProctrackType": "proctrack/cgroup",
+        "DefMemPerCPU": "2000",
+        "MaxMemPerCPU": "4000",
+    }
+
+    login = LoginNodeInfo(
+        hostname="mcurie00",
+        scheduler="slurm",
+        tools={"singularity": "/usr/bin/singularity", "apptainer": "/usr/bin/apptainer"},
+        scheduler_config=parsed,
+    )
+    compute = ComputeProbeInfo(
+        hostname="mcurie04",
+        uid="4016",
+        gid="4016",
+        whoami_ok=False,
+        getent_passwd_ok=False,
+        getent_group_ok=False,
+        home_writable=True,
+        submit_dir_writable=True,
+        container_runtime="singularity",
+        container_error="FATAL: unknown userid 4016",
+    )
+    # Login-only prefers singularity over apptainer (consistent with init)
+    assert build_probe_report(login, None).inferred_container_runtime == "singularity"
+
+    report = build_probe_report(login, compute)
+    assert any("cgroups" in n for n in report.notes)
+    assert any("DefMemPerCPU" in n for n in report.notes)
+    assert any("NSS/SSSD" in n for n in report.notes)
+    assert any("unknown userid 4016" in n for n in report.notes)
+
+    md = render_markdown_report(report)
+    assert "## Scheduler Policy (`scontrol show config`)" in md
+    assert "FATAL: unknown userid 4016" in md
+    assert "whoami_ok=`False`" in md
