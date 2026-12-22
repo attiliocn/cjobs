@@ -38,8 +38,8 @@ fi
 
 _cjobs_script_dir="$(cd "$(dirname "$_cjobs_src")" && pwd -P)"
 export CJOBS_REPO_ROOT="$(cd "$_cjobs_script_dir/.." && pwd -P)"
-export CJOBS_DEV_DIR="${CJOBS_DEV_DIR:-$(pwd -P)}"
-export CJOBS_CONFIG="${CJOBS_CONFIG:-$CJOBS_DEV_DIR/config.toml}"
+export CJOBS_DEV_DIR="$(pwd -P)"
+export CJOBS_CONFIG="$CJOBS_DEV_DIR/config.toml"
 unset _cjobs_src _cjobs_script_dir _cjobs_sourced
 
 # An older version created an alias; in interactive shells an alias takes

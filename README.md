@@ -68,7 +68,7 @@ cjdev init --config "$CJOBS_CONFIG"   # creates ./config.toml on first use
 cjdev --help
 ```
 
-Exported variables (existing values in your environment take precedence):
+Exported variables (reset on every `source` call):
 
 - `CJOBS_REPO_ROOT`: repository root.
 - `CJOBS_DEV_DIR`: current working directory (`$PWD`).
