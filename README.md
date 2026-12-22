@@ -47,6 +47,18 @@ uv tool install --reinstall git+ssh://git@github.com/attiliocn/cjobs.git@refacto
 uv tool upgrade cjobs
 ```
 
+Uninstalling (or recovering from a broken `uv` tool environment, e.g. after switching Conda/system Python or an interrupted update on NFS):
+
+```bash
+uv tool uninstall cjobs
+
+# If the environment is broken (e.g. missing bin/python), remove it directly
+rm -rf ~/.local/share/uv/tools/cjobs
+
+# Clean reinstall with a uv-managed Python (outside Conda)
+uv tool install --python 3.12 git+https://github.com/attiliocn/cjobs.git@refactor
+```
+
 For local development:
 
 ```bash
