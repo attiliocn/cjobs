@@ -55,8 +55,9 @@ uv tool uninstall cjobs
 # If the environment is broken (e.g. missing bin/python), remove it directly
 rm -rf ~/.local/share/uv/tools/cjobs
 
-# Clean reinstall with a uv-managed Python (outside Conda)
-uv tool install --python 3.12 git+https://github.com/attiliocn/cjobs.git@refactor
+# Clean reinstall with a uv-managed Python (outside Conda);
+# --force overwrites leftover ~/.local/bin/{cj,cjobs} symlinks
+uv tool install --python 3.12 --force git+https://github.com/attiliocn/cjobs.git@refactor
 ```
 
 For local development:
