@@ -99,7 +99,7 @@ def run_init_wizard(
         if detected.scheduler is None:
             raise RuntimeError(
                 "No scheduler detected on this host (neither 'sbatch' nor 'qsub' found in PATH). "
-                "Run 'cjobs init' interactively to choose one."
+                "Run 'cjobs init start' interactively to choose one."
             )
         profile = ClusterProfile(
             scheduler=detected.scheduler,

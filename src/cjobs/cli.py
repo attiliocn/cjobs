@@ -101,22 +101,35 @@ gen_app = typer.Typer(
     cls=GenGroup,
 )
 probe_app = typer.Typer(
-    help="Map cluster structure and write diagnostic reports.",
+    help=(
+        "Map cluster structure and write diagnostic reports.\n\n"
+        "Usage: cj probe start [--no-compute] [-P PART]... [--scratch-dir DIR] "
+        "[--timeout SEC] [--save-profile NAME] [-o PATH] [--no-file] [--json] [--config PATH]"
+    ),
     no_args_is_help=True,
     cls=CommandsFirstGroup,
 )
 init_app = typer.Typer(
-    help="Create or update a cjobs cluster profile.",
+    help=(
+        "Create or update a cjobs cluster profile.\n\n"
+        "Usage: cj init start [--profile/-p NAME] [--non-interactive] [--config PATH]"
+    ),
     no_args_is_help=True,
     cls=CommandsFirstGroup,
 )
 update_app = typer.Typer(
-    help="Check for or install cjobs updates via uv.",
+    help=(
+        "Check for or install cjobs updates via uv.\n\n"
+        "Usage: cj update check [--ref REF] | cj update start [--ref REF]"
+    ),
     no_args_is_help=True,
     cls=CommandsFirstGroup,
 )
 doctor_app = typer.Typer(
-    help="Validate cjobs configuration and login-node environment.",
+    help=(
+        "Validate cjobs configuration and login-node environment.\n\n"
+        "Usage: cj doctor start [--profile/-p NAME] [--check-remote] [--config PATH]"
+    ),
     no_args_is_help=True,
     cls=CommandsFirstGroup,
 )
