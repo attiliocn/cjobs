@@ -83,7 +83,7 @@ def test_runtime_success_archives_and_deletes_staged_binary(tmp_path: Path) -> N
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
-    archive = work_dir / "water_101.tar.gz"
+    archive = work_dir / "water.tar.gz"
     assert archive.is_file()
     with tarfile.open(archive, "r:gz") as tf:
         members = tf.getnames()
@@ -136,7 +136,7 @@ def test_runtime_failure_strips_orca_temporaries_and_creates_failed_archive(tmp_
     )
     assert proc.returncode != 0
 
-    archive = work_dir / "mol_102_failed.tar.gz"
+    archive = work_dir / "mol_failed.tar.gz"
     assert archive.is_file()
     with tarfile.open(archive, "r:gz") as tf:
         members = tf.getnames()
@@ -204,7 +204,7 @@ def test_runtime_sigterm_trap_stops_child_archives_and_cleans_scratch(tmp_path: 
     stdout, stderr = proc.communicate(timeout=10)
     assert proc.returncode != 0, f"Expected non-zero after SIGTERM:\n{stdout}\n{stderr}"
 
-    archive = work_dir / "long_103_failed.tar.gz"
+    archive = work_dir / "long_failed.tar.gz"
     assert archive.is_file()
     with tarfile.open(archive, "r:gz") as tf:
         members = tf.getnames()
@@ -255,7 +255,7 @@ def test_runtime_tar_failure_preserves_scratch_and_removes_partial_archive(tmp_p
         ["bash", str(script)], cwd=work_dir, env=env, capture_output=True, text=True
     )
     assert proc.returncode != 0
-    assert not (work_dir / "safe_104.tar.gz").exists()
+    assert not (work_dir / "safe.tar.gz").exists()
     # Critical safety invariant: scratch MUST be preserved when tar fails!
     assert (scratch_root / "jobs" / "104" / "safe" / "safe.out").is_file()
 
@@ -293,6 +293,6 @@ def test_runtime_sequential_mode_runs_and_archives_multiple_inputs(tmp_path: Pat
         ["bash", str(script)], cwd=work_dir, env=env, capture_output=True, text=True
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-    assert (work_dir / "w1_105.tar.gz").is_file()
-    assert (work_dir / "w2_105.tar.gz").is_file()
+    assert (work_dir / "w1.tar.gz").is_file()
+    assert (work_dir / "w2.tar.gz").is_file()
     assert not (scratch_root / "jobs" / "105").exists()

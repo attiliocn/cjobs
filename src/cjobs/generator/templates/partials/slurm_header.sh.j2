@@ -4,6 +4,8 @@
 #SBATCH --job-name={{ job_name }}
 {% if mode == "array" -%}
 #SBATCH --output=slurm-%A_%a.stdout
+{% elif mode == "sequential" -%}
+#SBATCH --output={{ job_name }}.stdout
 {% else -%}
 #SBATCH --output=slurm-%j.stdout
 {% endif -%}

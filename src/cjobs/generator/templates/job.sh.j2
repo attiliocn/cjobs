@@ -112,6 +112,12 @@ run_single_input() {
         return 1
     fi
 
+    if [[ -e "$localDir/${basename}.tar.gz" || -e "$localDir/${basename}_failed.tar.gz" ]]; then
+        echo "LOG: ERROR: output archive already exists for '$job' in $localDir; refusing to run." >&2
+        basename=""
+        return 1
+    fi
+
     jobDir="$exeDir/$basename"
     echo "LOG: Creating job directory: $jobDir"
     mkdir -p "$jobDir" || { echo "LOG: ERROR: failed to create $jobDir." >&2; return 1; }
@@ -139,7 +145,10 @@ run_single_input() {
 {% endfor %}
 
 {% if scheduler == "slurm" and mode != "sequential" -%}
-    local slurm_output_final="$localDir/${basename}_${job_id_resolved}.stdout"
+    local slurm_output_final="$localDir/${basename}.stdout"
+    if [[ -e "$slurm_output_final" ]]; then
+        slurm_output_final="$localDir/${basename}_${job_id_resolved}.stdout"
+    fi
     if [[ -f "$slurm_output" ]]; then
         mv "$slurm_output" "$slurm_output_final" 2>/dev/null && echo "LOG: Slurm output renamed: $slurm_output_final" || true
     fi

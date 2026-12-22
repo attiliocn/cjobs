@@ -8,7 +8,7 @@ HPC job generation and workflow suite for scientific computing (Slurm and PBS Pr
 2. **Uniform, offline-safe compute runtime:** every job stages the software artifact and input into a per-job `$exeDir` in scratch, executes the calculation, archives outputs safely, and deletes `$exeDir` completely (including the staged container/binary).
 3. **Fail-safe signal handling and archiving:**
    - Idempotent `clean_job` trap (`EXIT`, `HUP`, `INT`, `TERM`) with graceful child shutdown (`SIGTERM` → 30 s grace → `SIGKILL`).
-   - Archives outputs to `<input>_<jobid>.tar.gz` (success) or `<input>_<jobid>_failed.tar.gz` (failure), stripping large software-specific temporary files (`*.tmp`, `*.bas*`, `*.PAUX.tmp`, `*.densities`, etc.) before compressing failed runs.
+   - Archives outputs to `<input>.tar.gz` (success) or `<input>_failed.tar.gz` (failure), falling back to `_<jobid>` only on race-condition collision, and stripping large software-specific temporary files (`*.tmp`, `*.bas*`, `*.PAUX.tmp`, `*.densities`, etc.) before compressing failed runs.
    - Verifies GNU `tar` status (`<= 1`); on fatal archive error (`>= 2`), deletes the partial archive and **preserves scratch** for recovery.
    - Validates both process exit code and normal-termination marker (e.g., `ORCA TERMINATED NORMALLY`) before propagating exit status to the scheduler.
 4. **Declarative, validated cluster profiles:** `~/.config/cjobs/config.toml` validated via Pydantic v2, capturing scheduler, scratch topology (`shared` vs `node-local`), scratch direct-access model, container runtime (`singularity` / `apptainer` / `none`), and multi-node policy.

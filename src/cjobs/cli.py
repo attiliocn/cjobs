@@ -997,9 +997,29 @@ def _run_gen_or_submit(
             )
 
         resolved_time = time_hours if time_hours is not None else prof.default_walltime_hours
-        resolved_name = name or (
-            input_paths[0].stem if len(input_paths) == 1 else f"{recipe.name}_batch"
-        )
+        if name:
+            resolved_name = name
+        elif mode == "single" and len(input_paths) == 1:
+            resolved_name = input_paths[0].stem
+        elif mode in ("array", "sequential"):
+            resolved_name = f"{mode}-{recipe.name}"
+        else:
+            resolved_name = input_paths[0].stem
+
+        # Block if execution outputs already exist for any selected input.
+        # Control files (cjobs_*) are never blocked so users can re-generate freely.
+        for inp in input_paths:
+            stem = inp.stem
+            for candidate in (
+                work_dir / f"{stem}.tar.gz",
+                work_dir / f"{stem}_failed.tar.gz",
+                work_dir / f"{stem}.stdout",
+            ):
+                if candidate.exists():
+                    raise GenerationError(
+                        f"Output file already exists for '{inp.name}': {candidate.name}. "
+                        "Remove or move existing outputs before generating a new job."
+                    )
 
         extra_files: list[tuple[str, str]] = []
         for fname in send_files or []:
@@ -1029,7 +1049,26 @@ def _run_gen_or_submit(
             additional_dirs=list(send_dir or []),
             scheduler_options=list(scheduler_options or []),
         )
+        existing_controls: list[Path] = []
+        if not dry_run:
+            if mode == "single":
+                for inp in input_paths:
+                    p = work_dir / f"cjobs_{inp.stem}.sh"
+                    if p.exists():
+                        existing_controls.append(p)
+            else:
+                for p in (
+                    work_dir / f"cjobs_{resolved_name}.sh",
+                    work_dir / f"cjobs_{resolved_name}.csv",
+                ):
+                    if p.exists():
+                        existing_controls.append(p)
         batch = generate_jobs(spec, write_files=not dry_run)
+        for existing in existing_controls:
+            err_console.print(
+                f"[yellow]WARNING:[/yellow] Overwrote existing file: {existing.name} "
+                "(use --name if a previous batch is still queued)."
+            )
     except (
         ConfigError,
         KeyError,

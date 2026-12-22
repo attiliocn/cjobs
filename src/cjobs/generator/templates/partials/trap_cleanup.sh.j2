@@ -37,7 +37,8 @@ shutdown_process() {
 
 # ----------------------------------------------------------------------------
 # archive_current_job
-# Archive $jobDir into $localDir/<basename>_<job_id>[_failed].tar.gz.
+# Archive $jobDir into $localDir/<basename>[_failed].tar.gz (falling back to
+# <basename>_<job_id>[_failed].tar.gz if the target already exists).
 # On failure, strip large temporary files before compressing.
 # Returns 0 on success (tar status <= 1) and 1 on fatal archive error.
 # ----------------------------------------------------------------------------
@@ -50,9 +51,15 @@ archive_current_job() {
     local job_id="${{ '{' }}{{ job_id_var }}:-unknown}"
     local archive
     if [[ "$job_success" -eq 1 ]]; then
-        archive="$localDir/${basename}_${job_id}.tar.gz"
+        archive="$localDir/${basename}.tar.gz"
+        if [[ -e "$archive" ]]; then
+            archive="$localDir/${basename}_${job_id}.tar.gz"
+        fi
     else
-        archive="$localDir/${basename}_${job_id}_failed.tar.gz"
+        archive="$localDir/${basename}_failed.tar.gz"
+        if [[ -e "$archive" ]]; then
+            archive="$localDir/${basename}_${job_id}_failed.tar.gz"
+        fi
     fi
 
 {%- if failure_cleanup_globs %}

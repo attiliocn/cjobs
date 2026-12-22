@@ -277,3 +277,60 @@ def test_validate_scheduler_option_integrity() -> None:
     for bad in ["", "   ", "--a\nrm -rf /", "--a\rfoo", "--a\x00b", "#SBATCH --qos=x", "#PBS -A x", "account=chem"]:
         with pytest.raises(GenerationError):
             validate_scheduler_option(bad)
+
+
+def test_cli_gen_default_names_warn_overwrite_and_block_outputs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sw_dir = tmp_path / "sw"
+    sw_dir.mkdir()
+    (sw_dir / "orca-6.1.1.sif").write_text("dummy")
+    cfg_file = tmp_path / "config.toml"
+    cfg = CjobsConfig(
+        profiles={
+            "default": ClusterProfile(
+                software_store=SoftwareStoreConfig(local_dir=str(sw_dir)),
+            )
+        }
+    )
+    save_config(cfg, cfg_file)
+    work_dir = tmp_path / "calc"
+    work_dir.mkdir()
+    (work_dir / "w1.inp").write_text("! pal4\n%maxcore 4000\n")
+    (work_dir / "w2.inp").write_text("! pal4\n%maxcore 4000\n")
+    monkeypatch.chdir(work_dir)
+
+    res1 = runner.invoke(
+        app,
+        ["gen", "orca", "--artifact", "orca-6.1.1.sif", "--mode", "array", "--config", str(cfg_file)],
+    )
+    assert res1.exit_code == 0, res1.output
+    assert (work_dir / "cjobs_array-orca.sh").is_file()
+    assert (work_dir / "cjobs_array-orca.csv").is_file()
+
+    # Re-running before submission is allowed and warns about overwriting control files.
+    res2 = runner.invoke(
+        app,
+        ["gen", "orca", "--artifact", "orca-6.1.1.sif", "--mode", "array", "--config", str(cfg_file)],
+    )
+    assert res2.exit_code == 0, res2.output
+    assert "Overwrote existing file" in res2.output
+
+    # Sequential default name is sequential-orca and stdout matches <job_name>.stdout.
+    res_seq = runner.invoke(
+        app,
+        ["gen", "orca", "--artifact", "orca-6.1.1.sif", "--mode", "sequential", "--config", str(cfg_file)],
+    )
+    assert res_seq.exit_code == 0, res_seq.output
+    seq_script = (work_dir / "cjobs_sequential-orca.sh").read_text()
+    assert "#SBATCH --output=sequential-orca.stdout" in seq_script
+
+    # Existing execution outputs block generation.
+    (work_dir / "w1.tar.gz").write_text("existing")
+    res_blk = runner.invoke(
+        app,
+        ["gen", "orca", "--artifact", "orca-6.1.1.sif", "--mode", "array", "--config", str(cfg_file)],
+    )
+    assert res_blk.exit_code != 0
+    assert "Output file already exists" in res_blk.output
+    assert "w1.tar.gz" in res_blk.output
