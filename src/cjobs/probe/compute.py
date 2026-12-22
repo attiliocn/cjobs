@@ -187,6 +187,7 @@ def parse_compute_probe_output(
     text: str,
     *,
     sentinel_visible_from_login: bool | None = None,
+    partition: str = "",
 ) -> ComputeProbeInfo:
     """Parse KEY=VALUE output written by the compute-node probe script."""
     kv: dict[str, str] = {}
@@ -203,6 +204,7 @@ def parse_compute_probe_output(
     inet: bool | None = True if raw_inet == "true" else (False if raw_inet == "false" else None)
 
     return ComputeProbeInfo(
+        partition=partition,
         hostname=kv.get("HOSTNAME", ""),
         cpus=_to_int(kv.get("CPUS", "")),
         mem_total_mb=_to_int(kv.get("MEM_TOTAL_MB", "")),
@@ -383,6 +385,7 @@ def run_compute_probe(
         return parse_compute_probe_output(
             raw_output,
             sentinel_visible_from_login=sentinel_visible,
+            partition=partition or "",
         )
     finally:
         for temp_file in (

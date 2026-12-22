@@ -350,8 +350,12 @@ def probe_start(
         ),
     ] = True,
     partition: Annotated[
-        str | None,
-        typer.Option("--partition", "-P", help="Partition/queue for the compute-node probe job."),
+        list[str] | None,
+        typer.Option(
+            "--partition",
+            "-P",
+            help="Partition/queue(s) to probe (repeatable; defaults to all detected partitions).",
+        ),
     ] = None,
     scratch_dir: Annotated[
         str,
@@ -399,8 +403,10 @@ def probe_start(
     """
     err_console.print("[dim]Probing login node...[/dim]")
     login_info = probe_login_node(scratch_candidates=[scratch_dir])
-    compute_info = None
-    compute_warning: str | None = None
+    compute_results: list = []
+    compute_warnings: list[str] = []
+    selected_partitions = list(partition) if partition else []
+    primary_partition: str | None = selected_partitions[0] if selected_partitions else None
 
     if compute:
         if login_info.scheduler == "unknown":
@@ -410,30 +416,48 @@ def probe_start(
             )
         else:
             scheduler = "pbs-pro" if login_info.scheduler == "pbs-pro" else "slurm"
-            err_console.print(
-                f"[cyan]Running compute-node probe[/cyan] "
-                f"(scheduler={scheduler}, scratch={scratch_dir}, timeout={timeout}s)..."
-            )
-            try:
-                compute_info = run_compute_probe(
-                    scheduler=scheduler,
-                    work_dir=Path.cwd(),
-                    scratch_base=scratch_dir,
-                    partition=partition,
-                    timeout_seconds=timeout,
-                    on_status=lambda msg: err_console.print(f"[dim]{msg}[/dim]"),
-                )
-            except ComputeProbeError as exc:
-                compute_warning = str(exc)
-                err_console.print(f"[yellow]WARNING:[/yellow] {exc}")
-                err_console.print(
-                    "[dim]Continuing with login-node probe results. "
-                    "Pass --partition <name> or --timeout <sec> if needed.[/dim]"
-                )
+            target_partitions: list[str | None]
+            if selected_partitions:
+                target_partitions = list(selected_partitions)
+            elif login_info.partitions:
+                target_partitions = [p.name for p in login_info.partitions]
+            else:
+                target_partitions = [None]
 
-    report = build_probe_report(login_info, compute_info, scratch_base=scratch_dir)
-    if compute_warning:
-        report.notes.append(f"Compute-node probe did not complete: {compute_warning}")
+            total_parts = len(target_partitions)
+            for idx, part_name in enumerate(target_partitions, start=1):
+                part_desc = part_name or "default"
+                err_console.print(
+                    f"[cyan]Running compute-node probe[/cyan] "
+                    f"[{idx}/{total_parts}] (scheduler={scheduler}, partition={part_desc}, "
+                    f"scratch={scratch_dir}, timeout={timeout}s)..."
+                )
+                try:
+                    res_part = run_compute_probe(
+                        scheduler=scheduler,
+                        work_dir=Path.cwd(),
+                        scratch_base=scratch_dir,
+                        partition=part_name,
+                        timeout_seconds=timeout,
+                        on_status=lambda msg: err_console.print(f"[dim]{msg}[/dim]"),
+                    )
+                    compute_results.append(res_part)
+                except ComputeProbeError as exc:
+                    warn_msg = f"partition '{part_desc}': {exc}"
+                    compute_warnings.append(warn_msg)
+                    err_console.print(f"[yellow]WARNING:[/yellow] {warn_msg}")
+                    err_console.print(
+                        "[dim]Continuing with remaining results. "
+                        "Pass --partition <name> or --timeout <sec> if needed.[/dim]"
+                    )
+
+    report = build_probe_report(
+        login_info,
+        compute_partitions=compute_results,
+        scratch_base=scratch_dir,
+    )
+    for warn_msg in compute_warnings:
+        report.notes.append(f"Compute-node probe did not complete ({warn_msg})")
     profile_slug = save_profile or sanitize_profile_name(report.login.hostname)
 
     if output is not None:
@@ -454,7 +478,7 @@ def probe_start(
                 render_markdown_report(
                     report,
                     profile_name=profile_slug,
-                    default_partition=partition,
+                    default_partition=primary_partition,
                 ),
                 encoding="utf-8",
             )
@@ -462,7 +486,7 @@ def probe_start(
             console.print(f"[green]Probe logfile written:[/green] {log_target}")
 
     if save_profile:
-        inferred = infer_cluster_profile(report, default_partition=partition)
+        inferred = infer_cluster_profile(report, default_partition=primary_partition)
         target_cfg_path = get_config_path(config_path)
         existing_cfg: CjobsConfig | None = None
         if target_cfg_path.is_file():

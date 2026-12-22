@@ -40,10 +40,26 @@ def build_probe_report(
     login: LoginNodeInfo,
     compute: ComputeProbeInfo | None = None,
     *,
+    compute_partitions: list[ComputeProbeInfo] | None = None,
     scratch_base: str = "/scratch/$USER",
 ) -> ClusterProbeReport:
     """Combine login-node and optional compute-node probes into a complete ClusterProbeReport."""
     notes: list[str] = []
+
+    all_compute: list[ComputeProbeInfo] = []
+    if compute_partitions:
+        all_compute = list(compute_partitions)
+    elif compute is not None:
+        all_compute = [compute]
+
+    primary_compute: ComputeProbeInfo | None = compute
+    if primary_compute is None and all_compute:
+        default_part_names = {p.name for p in login.partitions if p.is_default}
+        primary_compute = next(
+            (c for c in all_compute if c.partition in default_part_names),
+            all_compute[0],
+        )
+    compute = primary_compute
 
     scheduler: SchedulerType = "pbs-pro" if login.scheduler == "pbs-pro" else "slurm"
     if login.scheduler == "unknown":
@@ -124,31 +140,35 @@ def build_probe_report(
             f"MaxMemPerCPU={scfg.get('MaxMemPerCPU', 'n/a')}); verify --mem vs --mem-per-cpu if a job is rejected."
         )
 
-    if compute is not None:
+    for c_res in all_compute:
+        part_label = f"partition '{c_res.partition}'" if c_res.partition else "compute node"
         if (
-            compute.whoami_ok is False
-            or compute.getent_passwd_ok is False
-            or compute.getent_group_ok is False
+            c_res.whoami_ok is False
+            or c_res.getent_passwd_ok is False
+            or c_res.getent_group_ok is False
         ):
             notes.append(
-                f"NSS/SSSD identity lookup failed on compute node {compute.hostname} "
-                f"(uid={compute.uid or '?'}, whoami_ok={compute.whoami_ok}, "
-                f"getent_passwd_ok={compute.getent_passwd_ok}, getent_group_ok={compute.getent_group_ok}); "
+                f"NSS/SSSD identity lookup failed on {part_label} ({c_res.hostname}) "
+                f"(uid={c_res.uid or '?'}, whoami_ok={c_res.whoami_ok}, "
+                f"getent_passwd_ok={c_res.getent_passwd_ok}, getent_group_ok={c_res.getent_group_ok}); "
                 "Singularity/Apptainer will fail with 'unknown userid'. Escalate to cluster admins."
             )
-        if compute.container_error:
+        if c_res.container_error:
             notes.append(
-                f"Container runtime '{compute.container_runtime}' failed '--version' on compute node: "
-                f"{compute.container_error}"
+                f"Container runtime '{c_res.container_runtime}' failed '--version' on {part_label} ({c_res.hostname}): "
+                f"{c_res.container_error}"
             )
-        if compute.home_writable is False:
-            notes.append("HOME was not writable on the compute node.")
-        if compute.submit_dir_writable is False:
-            notes.append("Submit directory ($SLURM_SUBMIT_DIR/$PBS_O_WORKDIR) was not writable on the compute node.")
+        if c_res.home_writable is False:
+            notes.append(f"HOME was not writable on {part_label} ({c_res.hostname}).")
+        if c_res.submit_dir_writable is False:
+            notes.append(
+                f"Submit directory ($SLURM_SUBMIT_DIR/$PBS_O_WORKDIR) was not writable on {part_label} ({c_res.hostname})."
+            )
 
     return ClusterProbeReport(
         login=login,
         compute=compute,
+        compute_partitions=all_compute,
         inferred_scheduler=scheduler,
         inferred_scratch_base=scratch_base,
         inferred_scratch_topology=topology,
@@ -319,28 +339,30 @@ def render_markdown_report(
             lines.append(f"| `{key}` | `{val}` |")
         lines.append("")
 
-    if report.compute is not None:
-        c = report.compute
-        lines.extend(
-            [
-                "## Compute-Node Probe",
-                "",
-                f"- **Hostname:** `{c.hostname}`",
-                f"- **CPUs:** `{c.cpus}` | **RAM:** `{c.mem_total_mb} MB` | **`/dev/shm`:** `{c.shm_size_mb} MB`",
-                f"- **Scratch:** `{c.scratch_path}` (`{c.scratch_fs_type or 'unknown'}`, writable=`{c.scratch_writable}`)",
-                f"- **Writable checks:** `$HOME`=`{c.home_writable}` | submit_dir=`{c.submit_dir_writable}`",
-                f"- **Identity (NSS/SSSD):** uid=`{c.uid or '?'}` gid=`{c.gid or '?'}` "
-                f"USER=`{c.env_user or 'unset'}` HOME=`{c.env_home or 'unset'}` "
-                f"whoami_ok=`{c.whoami_ok}` getent_passwd_ok=`{c.getent_passwd_ok}` getent_group_ok=`{c.getent_group_ok}`",
-                f"- **Sentinel visible from login node:** `{c.sentinel_visible_from_login}`",
-                f"- **Container runtime:** `{c.container_runtime}` ({c.container_version or 'n/a'})",
-                f"- **Outbound internet:** `{c.outbound_internet}`",
-                f"- **`$TMPDIR`:** `{c.tmpdir or 'unset'}` | **`ulimit -s`:** `{c.ulimit_stack}`",
-            ]
-        )
-        if c.container_error:
-            lines.append(f"- **Container runtime error:** `{c.container_error}`")
-        lines.append("")
+    compute_list = report.compute_partitions or ([report.compute] if report.compute else [])
+    if compute_list:
+        lines.extend(["## Compute-Node Probe", ""])
+        for c in compute_list:
+            if len(compute_list) > 1 or c.partition:
+                lines.extend([f"### Partition `{c.partition or 'default'}`", ""])
+            lines.extend(
+                [
+                    f"- **Hostname:** `{c.hostname}`",
+                    f"- **CPUs:** `{c.cpus}` | **RAM:** `{c.mem_total_mb} MB` | **`/dev/shm`:** `{c.shm_size_mb} MB`",
+                    f"- **Scratch:** `{c.scratch_path}` (`{c.scratch_fs_type or 'unknown'}`, writable=`{c.scratch_writable}`)",
+                    f"- **Writable checks:** `$HOME`=`{c.home_writable}` | submit_dir=`{c.submit_dir_writable}`",
+                    f"- **Identity (NSS/SSSD):** uid=`{c.uid or '?'}` gid=`{c.gid or '?'}` "
+                    f"USER=`{c.env_user or 'unset'}` HOME=`{c.env_home or 'unset'}` "
+                    f"whoami_ok=`{c.whoami_ok}` getent_passwd_ok=`{c.getent_passwd_ok}` getent_group_ok=`{c.getent_group_ok}`",
+                    f"- **Sentinel visible from login node:** `{c.sentinel_visible_from_login}`",
+                    f"- **Container runtime:** `{c.container_runtime}` ({c.container_version or 'n/a'})",
+                    f"- **Outbound internet:** `{c.outbound_internet}`",
+                    f"- **`$TMPDIR`:** `{c.tmpdir or 'unset'}` | **`ulimit -s`:** `{c.ulimit_stack}`",
+                ]
+            )
+            if c.container_error:
+                lines.append(f"- **Container runtime error:** `{c.container_error}`")
+            lines.append("")
 
     if report.notes:
         lines.extend(["## Diagnostic Notes", ""])

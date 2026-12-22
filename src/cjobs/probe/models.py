@@ -66,6 +66,7 @@ class LoginNodeInfo(BaseModel):
 
 
 class ComputeProbeInfo(BaseModel):
+    partition: str = ""
     hostname: str = ""
     cpus: int | None = None
     mem_total_mb: int | None = None
@@ -97,6 +98,7 @@ class ClusterProbeReport(BaseModel):
     )
     login: LoginNodeInfo
     compute: ComputeProbeInfo | None = None
+    compute_partitions: list[ComputeProbeInfo] = Field(default_factory=list)
     inferred_scheduler: SchedulerType = "slurm"
     inferred_scratch_base: str = "/scratch/$USER"
     inferred_scratch_topology: ScratchTopology = "node-local"

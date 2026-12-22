@@ -284,3 +284,46 @@ def test_parse_slurm_scontrol_config_and_nss_notes() -> None:
     assert "## Scheduler Policy (`scontrol show config`)" in md
     assert "FATAL: unknown userid 4016" in md
     assert "whoami_ok=`False`" in md
+
+
+def test_cli_probe_probes_all_partitions_by_default(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    fake_login = LoginNodeInfo(
+        hostname="mcurie00",
+        scheduler="slurm",
+        partitions=[
+            PartitionInfo(name="cpu", is_default=True),
+            PartitionInfo(name="fat", is_default=False),
+            PartitionInfo(name="gpu", is_default=False),
+        ],
+        tools={"sbatch": "/usr/bin/sbatch"},
+    )
+    probed: list[str | None] = []
+
+    def _fake_run_compute_probe(*, partition=None, **kwargs):
+        probed.append(partition)
+        if partition == "gpu":
+            raise ComputeProbeError("partition busy")
+        return ComputeProbeInfo(
+            partition=partition or "",
+            hostname=f"{partition}-01",
+            cpus=16,
+            scratch_path="/scratch/user",
+            scratch_fs_type="nfs4",
+            scratch_writable=True,
+            sentinel_visible_from_login=True,
+            container_runtime="singularity",
+        )
+
+    monkeypatch.setattr("cjobs.cli.probe_login_node", lambda **kw: fake_login)
+    monkeypatch.setattr("cjobs.cli.run_compute_probe", _fake_run_compute_probe)
+
+    res = runner.invoke(app, ["probe", "start", "--json"])
+    assert res.exit_code == 0, res.output
+    assert probed == ["cpu", "fat", "gpu"]
+    data = json.loads(res.stdout)
+    assert [c["partition"] for c in data["compute_partitions"]] == ["cpu", "fat"]
+    assert data["compute"]["partition"] == "cpu"
+    assert any("partition 'gpu'" in n for n in data["notes"])
