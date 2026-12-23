@@ -15,6 +15,8 @@ runner = CliRunner()
 EXPECTED_COMMAND_ORDER = [
     "gen",
     "software",
+    "sources",
+    "modules",
     "sample",
     "probe",
     "init",
@@ -82,9 +84,14 @@ def test_completion_options_in_addins_panel() -> None:
         ["sample"],
         ["sample", "get"],
         ["profiles", "use"],
+        ["software"],
+        ["software", "info"],
         ["software", "add"],
-        ["software", "add", "artifact"],
-        ["software", "add", "source"],
+        ["software", "remove"],
+        ["sources"],
+        ["sources", "add"],
+        ["sources", "remove"],
+        ["modules"],
     ],
 )
 def test_commands_requiring_args_show_help_when_called_empty(args: list[str]) -> None:
@@ -138,14 +145,18 @@ def test_gen_orca_help_panels_and_flags() -> None:
         assert excluded not in out
 
 
-def test_software_help_advertises_list_modes() -> None:
-    res = runner.invoke(app, ["software", "--help"])
-    assert res.exit_code == 0, res.output
-    out = res.output
-    assert "cj software list" in out
-    assert "sources" in out
-    assert "modules" in out
-    assert "List artifacts, target details, cluster modules, or configured" in out
+def test_software_sources_modules_command_order() -> None:
+    sw = runner.invoke(app, ["software", "--help"])
+    assert sw.exit_code == 0, sw.output
+    assert re.findall(r"^│ ([a-z]+)\s{2,}", sw.output, re.M) == ["list", "info", "add", "remove"]
+
+    src = runner.invoke(app, ["sources", "--help"])
+    assert src.exit_code == 0, src.output
+    assert re.findall(r"^│ ([a-z]+)\s{2,}", src.output, re.M) == ["list", "add", "remove", "sync"]
+
+    mods = runner.invoke(app, ["modules", "--help"])
+    assert mods.exit_code == 0, mods.output
+    assert re.findall(r"^│ ([a-z]+)\s{2,}", mods.output, re.M) == ["list"]
 
 
 def test_gen_software_specific_help_isolation() -> None:
@@ -214,8 +225,9 @@ def test_gen_software_specific_help_isolation() -> None:
         ["doctor", "--help"],
         ["sample", "--help"],
         ["software", "--help"],
+        ["sources", "--help"],
+        ["modules", "--help"],
         ["profiles", "--help"],
-        ["software", "add", "--help"],
     ],
 )
 def test_subcommand_panels_render_commands_before_options(args: list[str]) -> None:

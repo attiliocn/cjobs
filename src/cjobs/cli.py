@@ -36,8 +36,8 @@ from cjobs.cli_help import (
     CjobsMainGroup,
     CommandsFirstGroup,
     GenGroup,
-    SoftwareAddGroup,
     SoftwareGroup,
+    SourcesGroup,
 )
 from cjobs.config import (
     CheckStatus,
@@ -80,6 +80,8 @@ from cjobs.software import (
     list_available_modules,
     list_source_artifacts,
     register_software,
+    remove_software,
+    remove_software_source,
     resolve_artifact,
     sidecar_path_for,
     sync_from_remote,
@@ -148,28 +150,30 @@ profiles_app = typer.Typer(
     cls=CommandsFirstGroup,
 )
 software_app = typer.Typer(
-    help=(
-        "Manage containers, binaries, sources, and cluster modules.\n\n"
-        "Usage: cj software list \\[target|modules \\[filter]|sources] | "
-        "cj software add artifact|source | cj software sync"
-    ),
+    help="Manage software artifacts (.sif/binaries) and aliases.",
     no_args_is_help=True,
     cls=SoftwareGroup,
 )
-software_add_app = typer.Typer(
-    help="Register software artifacts or sources.",
+sources_app = typer.Typer(
+    help="Manage persistent software/container sources and rclone sync.",
     no_args_is_help=True,
-    cls=SoftwareAddGroup,
+    cls=SourcesGroup,
 )
-software_app.add_typer(software_add_app, name="add")
+modules_app = typer.Typer(
+    help="Inspect cluster environment modules.",
+    no_args_is_help=True,
+    cls=CommandsFirstGroup,
+)
 app.add_typer(gen_app, name="gen", rich_help_panel=PANEL_EXECUTION)
+app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
+app.add_typer(sources_app, name="sources", rich_help_panel=PANEL_ENVIRONMENT)
+app.add_typer(modules_app, name="modules", rich_help_panel=PANEL_ENVIRONMENT)
+app.add_typer(sample_app, name="sample", rich_help_panel=PANEL_ENVIRONMENT)
 app.add_typer(probe_app, name="probe", rich_help_panel=PANEL_CONFIG)
 app.add_typer(init_app, name="init", rich_help_panel=PANEL_CONFIG)
-app.add_typer(update_app, name="update", rich_help_panel=PANEL_CONFIG)
-app.add_typer(doctor_app, name="doctor", rich_help_panel=PANEL_CONFIG)
-app.add_typer(sample_app, name="sample", rich_help_panel=PANEL_ENVIRONMENT)
 app.add_typer(profiles_app, name="profiles", rich_help_panel=PANEL_CONFIG)
-app.add_typer(software_app, name="software", rich_help_panel=PANEL_ENVIRONMENT)
+app.add_typer(doctor_app, name="doctor", rich_help_panel=PANEL_CONFIG)
+app.add_typer(update_app, name="update", rich_help_panel=PANEL_CONFIG)
 
 console = Console()
 err_console = Console(stderr=True)
@@ -690,18 +694,6 @@ def profiles_nuke(
 
 @software_app.command("list")
 def software_list(
-    target: Annotated[
-        str | None,
-        typer.Argument(
-            help="Artifact target (alias, metadata id, filename, or path), or 'modules'/'sources'."
-        ),
-    ] = None,
-    module_filter: Annotated[
-        str | None,
-        typer.Argument(
-            help="With 'modules': optional case-insensitive substring filter."
-        ),
-    ] = None,
     software: Annotated[
         str | None,
         typer.Option(
@@ -711,38 +703,7 @@ def software_list(
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """List artifacts, target details, cluster modules, or configured sources.
-
-    With no target, lists registered aliases and every artifact across all sources;
-    `cj software list <target>` shows full metadata for one artifact;
-    `cj software list modules` lists available cluster modules (optional filter as
-    the second argument); and `cj software list sources` lists configured sources.
-    """
-    if target == "modules":
-        supported, mods = list_available_modules(filter_text=module_filter)
-        if not supported:
-            err_console.print(
-                "[yellow]Environment Modules (`module avail`) not detected on this host.[/yellow]"
-            )
-            raise typer.Exit(code=1)
-        title = f"Available Modules ({len(mods)})"
-        if module_filter:
-            title += f" — filter: {module_filter}"
-        table = Table(title=title, box=box.SQUARE)
-        table.add_column("Module", style="bold")
-        for mod in mods:
-            table.add_row(mod)
-        console.print(table)
-        return
-
-    if target == "sources":
-        _print_sources_list(profile, config_path)
-        return
-
-    if target is not None:
-        _print_artifact_info(target, profile, config_path)
-        return
-
+    """List registered aliases and every artifact across all configured sources."""
     try:
         cfg = load_config(config_path)
         _, prof = cfg.get_profile(profile)
@@ -770,7 +731,7 @@ def software_list(
         console.print(reg_table)
     else:
         console.print(
-            "[dim]No software aliases registered yet. Use 'cjobs software add artifact'.[/dim]"
+            "[dim]No software aliases registered yet. Use 'cjobs software add'.[/dim]"
         )
 
     listings = list_source_artifacts(prof)
@@ -889,8 +850,94 @@ def _print_sources_list(
     console.print(table)
 
 
-@software_add_app.command("source", no_args_is_help=True)
-def software_add_source(
+@software_app.command("info", no_args_is_help=True)
+def software_info(
+    target: Annotated[
+        str,
+        typer.Argument(help="Artifact target (alias, metadata id, filename, or path)."),
+    ],
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Show full metadata (.meta.toml) and invocation details for an artifact."""
+    _print_artifact_info(target, profile, config_path)
+
+
+@software_app.command("add", no_args_is_help=True)
+def software_add(
+    alias: Annotated[str, typer.Argument(help="Short alias (e.g. orca611, g16).")],
+    software: Annotated[
+        str, typer.Argument(help="Recipe name: orca, gaussian, xtb, crest, or gxtb.")
+    ],
+    path: Annotated[
+        str, typer.Argument(help="Filename in software_dir or absolute path in $HOME.")
+    ],
+    kind: Annotated[
+        SoftwareKind | None,
+        typer.Option(
+            "--kind", "-k", help="Artifact kind: container or binary (auto-detected if omitted)."
+        ),
+    ] = None,
+    description: Annotated[str, typer.Option("--description", "-d", help="Optional notes.")] = "",
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Register a container or binary alias in config.toml."""
+    try:
+        cfg = load_config(config_path)
+        saved, entry = register_software(
+            cfg,
+            alias=alias,
+            software=software,
+            path=path,
+            kind=kind,
+            description=description,
+            config_path=config_path,
+        )
+    except Exception as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"[green]Registered[/green] [cyan]{alias}[/cyan] -> {entry.software} ({entry.kind}): {entry.path} ({saved})"
+    )
+
+
+@software_app.command("remove", no_args_is_help=True)
+def software_remove(
+    alias: Annotated[str, typer.Argument(help="Registered software alias to remove.")],
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Skip confirmation prompt."),
+    ] = False,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """Remove a registered software alias from config.toml."""
+    try:
+        cfg = load_config(config_path)
+    except ConfigError as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    if alias not in cfg.software:
+        console.print(f"[dim]Alias '{alias}' is not registered (nothing to remove).[/dim]")
+        return
+    if not yes:
+        if not typer.confirm(f"Remove software alias '{alias}' from config.toml?", default=False):
+            console.print("Aborted.")
+            raise typer.Exit(code=1)
+    saved, _ = remove_software(cfg, alias=alias, config_path=config_path)
+    console.print(f"[green]Removed alias[/green] [cyan]{alias}[/cyan] ({saved})")
+
+
+@sources_app.command("list")
+def sources_list(
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
+) -> None:
+    """List configured software sources in priority order."""
+    _print_sources_list(profile, config_path)
+
+
+@sources_app.command("add", no_args_is_help=True)
+def sources_add(
     name: Annotated[str, typer.Argument(help="Short source name (e.g. home, group, gdrive).")],
     path: Annotated[
         str,
@@ -929,44 +976,38 @@ def software_add_source(
     )
 
 
-@software_add_app.command("artifact", no_args_is_help=True)
-def software_add_artifact(
-    alias: Annotated[str, typer.Argument(help="Short alias (e.g. orca611, g16).")],
-    software: Annotated[str, typer.Argument(help="Recipe name: orca, gaussian, xtb, crest, or gxtb.")],
-    path: Annotated[
-        str, typer.Argument(help="Filename in software_dir or absolute path in $HOME.")
-    ],
-    kind: Annotated[
-        SoftwareKind | None,
-        typer.Option(
-            "--kind", "-k", help="Artifact kind: container or binary (auto-detected if omitted)."
-        ),
-    ] = None,
-    description: Annotated[str, typer.Option("--description", "-d", help="Optional notes.")] = "",
+@sources_app.command("remove", no_args_is_help=True)
+def sources_remove(
+    name: Annotated[str, typer.Argument(help="Source name to remove from the profile.")],
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Skip confirmation prompt."),
+    ] = False,
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Cluster profile.")] = None,
     config_path: Annotated[Path | None, typer.Option("--config", help="Override path.")] = None,
 ) -> None:
-    """Register a container or binary alias in config.toml."""
+    """Remove a configured software source from a cluster profile."""
     try:
         cfg = load_config(config_path)
-        saved, entry = register_software(
-            cfg,
-            alias=alias,
-            software=software,
-            path=path,
-            kind=kind,
-            description=description,
-            config_path=config_path,
-        )
-    except Exception as exc:
+        _, prof = cfg.get_profile(profile)
+    except (ConfigError, KeyError) as exc:
         err_console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from exc
-    console.print(
-        f"[green]Registered[/green] [cyan]{alias}[/cyan] -> {entry.software} ({entry.kind}): {entry.path} ({saved})"
+    if not any(s.name == name for s in prof.software_store.resolved_sources()):
+        console.print(f"[dim]Source '{name}' is not configured (nothing to remove).[/dim]")
+        return
+    if not yes:
+        if not typer.confirm(f"Remove source '{name}' from config.toml?", default=False):
+            console.print("Aborted.")
+            raise typer.Exit(code=1)
+    saved, _ = remove_software_source(
+        cfg, profile_name=profile, name=name, config_path=config_path
     )
+    console.print(f"[green]Removed source[/green] [cyan]{name}[/cyan] ({saved})")
 
 
-@software_app.command("sync")
-def software_sync(
+@sources_app.command("sync")
+def sources_sync(
     source: Annotated[
         str | None,
         typer.Option("--source", "-s", help="Sync only this named rclone source (default: all)."),
@@ -991,6 +1032,30 @@ def software_sync(
     action = "Dry-run completed" if dry_run else "Sync completed"
     for src, _ in synced:
         console.print(f"[green]{action} ({src.name}):[/green] {src.remote} -> {src.path}")
+
+
+@modules_app.command("list")
+def modules_list(
+    module_filter: Annotated[
+        str | None,
+        typer.Argument(help="Optional case-insensitive substring filter."),
+    ] = None,
+) -> None:
+    """List available cluster environment modules (`module avail`)."""
+    supported, mods = list_available_modules(filter_text=module_filter)
+    if not supported:
+        err_console.print(
+            "[yellow]Environment Modules (`module avail`) not detected on this host.[/yellow]"
+        )
+        raise typer.Exit(code=1)
+    title = f"Available Modules ({len(mods)})"
+    if module_filter:
+        title += f" — filter: {module_filter}"
+    table = Table(title=title, box=box.SQUARE)
+    table.add_column("Module", style="bold")
+    for mod in mods:
+        table.add_row(mod)
+    console.print(table)
 
 
 def _valid_artifact_ids(cfg: CjobsConfig, prof: ClusterProfile, software: str) -> list[str]:

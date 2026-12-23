@@ -91,7 +91,7 @@ Architecture and CLI design contracts are documented in [`docs/architecture.md`]
 
 ## CLI Overview
 
-> Target 2-level command layout (`cj <menu> <action> [--<mod>]`). `sources`, `modules`, and `software remove`/`info` are tracked as the next CLI refactor (see [`docs/architecture.md`](docs/architecture.md)).
+Standard 2-level command layout (`cj <menu> <action> [--<mod>]`). See [`docs/architecture.md`](docs/architecture.md) for design rules.
 
 ```text
 cjobs (alias: cj)
@@ -157,20 +157,22 @@ cjobs profiles show
 
 ```bash
 # Add multiple persistent sources (personal $HOME, shared read-only group folder, rclone Drive)
-cjobs software add source home ~/software
-cjobs software add source group /groups/lab/containers --readonly
-cjobs software add source gdrive ~/cjobs-software/gdrive --remote sintcatmol:containers
-cjobs software list sources
+cjobs sources add home ~/software
+cjobs sources add group /groups/lab/containers --readonly
+cjobs sources add gdrive ~/cjobs-software/gdrive --remote sintcatmol:containers
+cjobs sources list
+cjobs sources remove group
 
 # Sync configured rclone remote(s) into persistent $HOME cache
-cjobs software sync
+cjobs sources sync
 
 # Register aliases and inspect artifacts (with .meta.toml sidecars) + cluster `module avail`
-cjobs software add artifact orca611 orca orca-6.1.1.sif --description "ORCA 6.1.1"
+cjobs software add orca611 orca orca-6.1.1.sif --description "ORCA 6.1.1"
 cjobs software list
-cjobs software list modules orca
 cjobs software list --software orca
-cjobs software list orca611
+cjobs software info orca611
+cjobs software remove orca611
+cjobs modules list orca
 ```
 
 ### 3. Ready-Made Sample Inputs

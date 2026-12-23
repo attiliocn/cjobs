@@ -165,7 +165,7 @@ def test_add_software_source_and_cli(tmp_path: Path) -> None:
     assert [s.name for s in sources] == ["default", "group"]
     assert sources[1].readonly is True
 
-    res = runner.invoke(app, ["software", "list", "sources", "--config", str(cfg_file)])
+    res = runner.invoke(app, ["sources", "list", "--config", str(cfg_file)])
     assert res.exit_code == 0, res.output
     assert "group" in res.output
     assert "read-only" in res.output
@@ -201,7 +201,7 @@ def test_cli_software_modules(monkeypatch) -> None:
         "cjobs.cli.list_available_modules",
         lambda filter_text=None: (True, ["orca/6.1.1", "singularity/3.11"]),
     )
-    res = runner.invoke(app, ["software", "list", "modules"])
+    res = runner.invoke(app, ["modules", "list"])
     assert res.exit_code == 0, res.output
     assert "orca/6.1.1" in res.output
     assert "singularity/3.11" in res.output
@@ -215,7 +215,7 @@ def test_cli_software_list_modules_with_filter(monkeypatch) -> None:
         return True, ["orca/6.1.1"]
 
     monkeypatch.setattr("cjobs.cli.list_available_modules", _fake)
-    res = runner.invoke(app, ["software", "list", "modules", "orca"])
+    res = runner.invoke(app, ["modules", "list", "orca"])
     assert res.exit_code == 0, res.output
     assert seen == ["orca"]
     assert "orca/6.1.1" in res.output
@@ -241,9 +241,8 @@ def test_cli_software_add_source_and_artifact(tmp_path: Path) -> None:
     res_src = runner.invoke(
         app,
         [
-            "software",
+            "sources",
             "add",
-            "source",
             "group",
             str(group_dir),
             "--readonly",
@@ -257,13 +256,21 @@ def test_cli_software_add_source_and_artifact(tmp_path: Path) -> None:
     sources = reloaded.profiles["default"].software_store.resolved_sources()
     assert any(s.name == "group" and s.readonly for s in sources)
 
+    res_rm_src = runner.invoke(
+        app,
+        ["sources", "remove", "group", "--yes", "--config", str(cfg_file)],
+    )
+    assert res_rm_src.exit_code == 0, res_rm_src.output
+    assert "Removed source" in res_rm_src.output
+    sources_after = load_config(cfg_file).profiles["default"].software_store.resolved_sources()
+    assert not any(s.name == "group" for s in sources_after)
+
     (sw_dir / "orca-6.1.1.sif").write_text("x")
     res_art = runner.invoke(
         app,
         [
             "software",
             "add",
-            "artifact",
             "orca611",
             "orca",
             "orca-6.1.1.sif",
@@ -274,6 +281,14 @@ def test_cli_software_add_source_and_artifact(tmp_path: Path) -> None:
     assert res_art.exit_code == 0, res_art.output
     assert "Registered" in res_art.output
     assert load_config(cfg_file).software["orca611"].software == "orca"
+
+    res_rm_art = runner.invoke(
+        app,
+        ["software", "remove", "orca611", "--yes", "--config", str(cfg_file)],
+    )
+    assert res_rm_art.exit_code == 0, res_rm_art.output
+    assert "Removed alias" in res_rm_art.output
+    assert "orca611" not in load_config(cfg_file).software
 
 
 def test_cli_gen_missing_artifact_lists_valid_ids(
@@ -336,7 +351,7 @@ def test_cli_software_sync(monkeypatch, tmp_path: Path) -> None:
         "cjobs.cli.sync_from_remote",
         lambda prof, source_name=None, dry_run=False: [(source, None)],
     )
-    res = runner.invoke(app, ["software", "sync", "--config", str(cfg_file)])
+    res = runner.invoke(app, ["sources", "sync", "--config", str(cfg_file)])
     assert res.exit_code == 0, res.output
     assert "Sync completed (nas)" in res.output
 
@@ -413,7 +428,7 @@ def test_sidecar_metadata_id_resolution_tiebreaking_and_exec_mode(
     assert "orca 6.1.1" in res_list.output
     assert "xtb 6.7.1" in res_list.output
 
-    res_info = runner.invoke(app, ["software", "list", "orca611", "--config", str(cfg_file)])
+    res_info = runner.invoke(app, ["software", "info", "orca611", "--config", str(cfg_file)])
     assert res_info.exit_code == 0, res_info.output
     assert "openmpi 4.1.8" in res_info.output
     assert "otool_xtb" in res_info.output

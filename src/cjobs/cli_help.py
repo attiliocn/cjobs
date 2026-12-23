@@ -64,6 +64,8 @@ MAIN_COMMAND_ORDER: tuple[str, ...] = (
     "gen",
     # Environment
     "software",
+    "sources",
+    "modules",
     "sample",
     # Configuration
     "probe",
@@ -75,7 +77,8 @@ MAIN_COMMAND_ORDER: tuple[str, ...] = (
 )
 
 GEN_COMMAND_ORDER: tuple[str, ...] = ("orca", "gaussian", "xtb", "crest", "gxtb")
-SOFTWARE_COMMAND_ORDER: tuple[str, ...] = ("list", "add", "sync")
+SOFTWARE_COMMAND_ORDER: tuple[str, ...] = ("list", "info", "add", "remove")
+SOURCES_COMMAND_ORDER: tuple[str, ...] = ("list", "add", "remove", "sync")
 
 class CommandsFirstGroup(TyperGroup):
     """TyperGroup that renders command panels before option panels."""
@@ -118,15 +121,15 @@ class GenGroup(CommandsFirstGroup):
 
 
 class SoftwareGroup(CommandsFirstGroup):
-    """`cj software` group: list, add, sync in this order."""
+    """`cj software` group: list, info, add, remove in this order."""
 
     command_order = SOFTWARE_COMMAND_ORDER
 
 
-class SoftwareAddGroup(CommandsFirstGroup):
-    """`cj software add` group: artifact, source in this order."""
+class SourcesGroup(CommandsFirstGroup):
+    """`cj sources` group: list, add, remove, sync in this order."""
 
-    command_order = ("artifact", "source")
+    command_order = SOURCES_COMMAND_ORDER
 
 
 def _rich_format_help_commands_first(*, obj, ctx, markup_mode) -> None:

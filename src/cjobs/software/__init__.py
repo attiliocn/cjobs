@@ -10,6 +10,8 @@ from .manager import (
     list_source_artifacts,
     parse_module_avail_output,
     register_software,
+    remove_software,
+    remove_software_source,
     resolve_artifact,
     sync_from_remote,
 )
@@ -32,6 +34,8 @@ __all__ = [
     "load_metadata",
     "parse_module_avail_output",
     "register_software",
+    "remove_software",
+    "remove_software_source",
     "resolve_artifact",
     "sidecar_path_for",
     "sync_from_remote",

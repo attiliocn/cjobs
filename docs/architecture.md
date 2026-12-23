@@ -18,9 +18,9 @@ cj <menu> <action> --<mod> -> modify how the action runs
 - **Atomic read-only exception:** `cj version` runs directly without a subcommand because it only prints the version string.
 - **Current / finalized menu alignment:**
   - `cj gen` -> help | `cj gen {orca, gaussian, xtb, crest, gxtb}` (each shows help when invoked bare)
-  - `cj software` -> help | `list [--software]`, `info <target>`, `add <alias> <software> <path>`, `remove <alias> [--yes/-y]` *(planned split from `software list/add`)*
-  - `cj sources` -> help | `list`, `add <name> <path> [--remote] [--readonly]`, `remove <name> [--yes/-y]`, `sync [--source] [--dry-run]` *(planned promotion)*
-  - `cj modules` -> help | `list [filter]` *(planned promotion)*
+  - `cj software` -> help | `list [--software]`, `info <target>`, `add <alias> <software> <path>`, `remove <alias> [--yes/-y]`
+  - `cj sources` -> help | `list`, `add <name> <path> [--remote] [--readonly]`, `remove <name> [--yes/-y]`, `sync [--source] [--dry-run]`
+  - `cj modules` -> help | `list [filter]`
   - `cj sample` -> help | `list`, `get <name> [--dir/-d, --force/-f, --all]`
   - `cj probe` -> help | `start [--no-compute, -P/--partition, ...]`
   - `cj init` -> help | `start [--profile/-p, --from-probe, --config]` (always interactive; `--non-interactive` removed)

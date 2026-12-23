@@ -263,6 +263,44 @@ def register_software(
     return saved, entry
 
 
+def remove_software(
+    config: CjobsConfig,
+    *,
+    alias: str,
+    config_path: Path | None = None,
+) -> tuple[Path, bool]:
+    """Remove a registered software alias from config.toml (idempotent)."""
+    if alias not in config.software:
+        return save_config(config, config_path), False
+    remaining = {k: v for k, v in config.software.items() if k != alias}
+    updated = config.model_copy(update={"software": remaining})
+    saved = save_config(updated, config_path)
+    return saved, True
+
+
+def remove_software_source(
+    config: CjobsConfig,
+    *,
+    profile_name: str | None = None,
+    name: str,
+    config_path: Path | None = None,
+) -> tuple[Path, bool]:
+    """Remove a named software source from a cluster profile (idempotent)."""
+    target_profile_name, prof = config.get_profile(profile_name)
+    existing_sources = list(prof.software_store.resolved_sources())
+    updated_sources = [s for s in existing_sources if s.name != name]
+    if len(updated_sources) == len(existing_sources):
+        return save_config(config, config_path), False
+
+    new_store = prof.software_store.model_copy(update={"sources": updated_sources})
+    new_prof = prof.model_copy(update={"software_store": new_store})
+    new_cfg = config.model_copy(
+        update={"profiles": {**config.profiles, target_profile_name: new_prof}}
+    )
+    saved = save_config(new_cfg, config_path)
+    return saved, True
+
+
 def add_software_source(
     config: CjobsConfig,
     *,
@@ -316,7 +354,7 @@ def sync_from_remote(
     if not rclone_sources:
         raise SoftwareError(
             "No rclone software sources configured in the active cluster profile.\n"
-            "Add one with 'cjobs software source add gdrive ~/cjobs-software/gdrive --remote gdrive:containers'."
+            "Add one with 'cjobs sources add gdrive ~/cjobs-software/gdrive --remote gdrive:containers'."
         )
 
     rclone_bin = shutil.which("rclone")
