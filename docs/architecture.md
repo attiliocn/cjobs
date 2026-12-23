@@ -12,15 +12,21 @@ cj <menu> <action>         -> execute action
 cj <menu> <action> --<mod> -> modify how the action runs
 ```
 
-- **Verbs for actions, nouns for groups:** actions (`list`, `add`, `sync`, `start`, `check`, `get`) live under noun/topic groups (`profiles`, `software`, `gen`, `probe`, `init`, `update`, `doctor`, `sample`).
+- **Verbs for actions, nouns for groups:** actions (`list`, `info`, `add`, `remove`, `sync`, `start`, `check`, `get`) live under noun/topic groups (`gen`, `software`, `sources`, `modules`, `sample`, `probe`, `init`, `profiles`, `doctor`, `update`).
+- **Maximum depth of 2 levels:** every command fits `cj <menu> <action> [--<mod>]`. Do not hide sub-entities as reserved positional arguments inside `list` (e.g., `sources` and `modules` are top-level groups in `Environment`).
 - **One action, one path:** do not duplicate subcommands and flags (e.g., `cj update` vs `--update`, `cj version` vs `--version`, `cj gen --submit` vs `cj submit`). Flags only modify *how* an action runs.
 - **Atomic read-only exception:** `cj version` runs directly without a subcommand because it only prints the version string.
-- **Planned menu alignment (`v0.20.0+`):**
-  - `cj probe` -> help | `cj probe start [--no-compute, --partition, ...]`
-  - `cj init` -> help | `cj init start [--non-interactive, ...]`
-  - `cj update` -> help | `cj update check [--ref]` | `cj update start [--ref]`
-  - `cj doctor` -> help | `cj doctor start`
-  - `cj sample` -> help | `cj sample list` | `cj sample get <name> [--dir/-d, --force/-f, --all]`
+- **Current / finalized menu alignment:**
+  - `cj gen` -> help | `cj gen {orca, gaussian, xtb, crest, gxtb}` (each shows help when invoked bare)
+  - `cj software` -> help | `list [--software]`, `info <target>`, `add <alias> <software> <path>`, `remove <alias> [--yes/-y]` *(planned split from `software list/add`)*
+  - `cj sources` -> help | `list`, `add <name> <path> [--remote] [--readonly]`, `remove <name> [--yes/-y]`, `sync [--source] [--dry-run]` *(planned promotion)*
+  - `cj modules` -> help | `list [filter]` *(planned promotion)*
+  - `cj sample` -> help | `list`, `get <name> [--dir/-d, --force/-f, --all]`
+  - `cj probe` -> help | `start [--no-compute, -P/--partition, ...]`
+  - `cj init` -> help | `start [--profile/-p, --from-probe, --config]` (always interactive; `--non-interactive` removed)
+  - `cj profiles` -> help | `path`, `show`, `use <name>`, `nuke [--yes/-y]`
+  - `cj doctor` -> help | `start [--profile/-p, --check-remote, --config]`
+  - `cj update` -> help | `check [--ref]`, `start [--ref]`
 - **Help is part of the UX:** command panels render before option panels, ordered by priority (`Execution`, `Environment`, `Configuration`, `ADDINS`). Commands that require arguments or group actions use `no_args_is_help=True`.
 - **Honest detection & actionable errors:** never invent fallback defaults when `sbatch`, `qsub`, or container runtimes are missing; return `None` / explicit errors naming the next step (e.g., `Valid IDs:` when `--artifact` is omitted).
 - **Non-blocking CLI:** network, sync, and scheduler waits must stream progress to `stderr`, enforce a configurable timeout, and cancel cleanly on `Ctrl+C`.
@@ -65,24 +71,30 @@ cj <menu> <action> --<mod> -> modify how the action runs
 
 ## 4. `cj update` Contract
 
+- **Version check:** queries the GitHub Contents API (`api.github.com/repos/attiliocn/cjobs/contents/src/cjobs/__init__.py?ref=<ref>`) with `Accept: application/vnd.github.raw`, `User-Agent: cjobs/<version>`, and `Cache-Control: no-cache` to bypass the 5-minute `raw.githubusercontent.com` CDN cache.
 - When running from a `uv tool install` environment, `perform_update()` builds:
   ```text
   uv tool install --reinstall --force --python <major.minor> <spec>
   ```
 - It flushes `stdout`/`stderr` and calls `os.execv(uv_bin, cmd)` to replace the Python process, preventing open file handles inside `~/.local/share/uv/tools/cjobs/lib` from triggering `os error 39 (Directory not empty)` on NFS.
 
-## 5. `cj probe` Contract (Planned Update)
+## 5. `cj probe` Contract
 
 - Always writes **both** `.md` and `.json` outputs paired with date and short hash:
   - `cjobs_probe_<host>_<YYYYMMDD>_<hash>.md`
   - `cjobs_probe_<host>_<YYYYMMDD>_<hash>.json`
 - Focus is deterministic cluster discovery to configure `cjobs` (no LLM/agent runs inside the cluster); the Markdown report may double as a factual base for a site `AGENTS.md` created offline.
-- Compute sentinel collects hardware/scratch/container info plus NSS/SSSD identity checks, writability of `$HOME`/`$SLURM_SUBMIT_DIR`/`$SCRATCH_BASE`, and captures container `--version` `stderr` on failure; failure without `OUT_FILE` includes trailing `.stdout`/`.stderr` lines before cleanup.
+- Probes all detected Slurm/PBS partitions by default (`-P` repeatable); skips Slurm partitions reporting `0` idle CPUs via `sinfo -h -p <part> -o '%T|%C'` with a warning.
+- Requests `--gres=gpu:1` on Slurm partitions whose `GRES` contains `gpu` and runs `nvidia-smi` (stripping ANSI codes from `container_version`/`container_error`/`gpus`/`gpu_error`).
+- Revalidates NFS directory entry caches (`os.listdir` + up to 10 s retry) before declaring a missing `OUT_FILE`, and appends `.stdout`/`.stderr` tails plus `sacct` summary on failure.
+- Compute sentinel collects hardware/scratch/container info plus NSS/SSSD identity checks, writability of `$HOME`/`$SLURM_SUBMIT_DIR`/`$SCRATCH_BASE`, and captures container `--version` `stderr` on failure.
 
 ## 6. Software Runtime Recipes
 
 - All three execution modes (`single`, `array`, `sequential`) share a single `run_single_input()` Bash function in `src/cjobs/generator/templates/job.sh.j2`.
 - Container recipes support `exec` (preferred for modern containers with `%environment` and wrappers such as `/usr/local/bin/orca`) and `run` (legacy `%runscript`).
+- Slurm headers distinguish MPI (`--ntasks=N` for ORCA) from OpenMP (`--ntasks=1` + `--cpus-per-task=N` for Gaussian, xTB, CREST, g-xTB).
+- `xtb`, `gxtb`, and `crest` merge stderr into their output file (`> <tool>.output 2>&1 &`, matching `main`) so normal-termination markers emitted on stderr are preserved in the primary output; `orca` and `gaussian` keep `2> stderr.log`.
 
 ## 7. Development & Technical Debt
 
