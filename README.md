@@ -1,4 +1,4 @@
-# cjobs (`v0.26.0`)
+# cjobs (`v0.27.0`)
 
 HPC job generation and workflow suite for scientific computing (Slurm and PBS Pro), designed around cluster-agnostic, offline-safe compute execution.
 
@@ -115,9 +115,10 @@ cjobs (alias: cj)
 │   │   └── sync [--source] [--dry-run]                         # sync rclone remotes
 │   ├── modules                                                 # inspect cluster environment modules
 │   │   └── list [filter]                                       # list available modules (`module avail`)
-│   └── sample                                                  # bundled XYZ geometries for quick smoke tests
+│   └── sample                                                  # bundled XYZ geometries and smoke-test suite
 │       ├── list                                                # list samples, aliases, and license
-│       └── get [name]                                          # copy sample to disk (--all, --dir, --force)
+│       ├── get [name]                                          # copy sample to disk (--all, --dir, --force)
+│       └── suite [--dir/-d] [--force/-f]                       # create smoke-test suite folder (cj_smoke-tests/)
 └── [Configuration]
     ├── probe                                                   # map cluster structure and health
     │   └── start [...]                                         # run probe (login + all partitions; writes .md and .json)

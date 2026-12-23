@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
+SUITE_DIRNAME = "cj_smoke-tests"
+
 _ATTRIBUTION = (
     "GMTKN55-derived geometry, CC-BY-4.0 (L. Goerigk et al., "
     "Phys. Chem. Chem. Phys. 2017, 19, 32184; DOI 10.1039/C7CP04913G)."
@@ -95,4 +97,18 @@ def write_sample(sample: Sample, directory: Path, *, overwrite: bool = False) ->
     if target.exists() and not overwrite:
         raise SampleError(f"{target} already exists; pass --force to overwrite.")
     target.write_text(read_sample_xyz(sample), encoding="utf-8")
+    return target
+
+
+def write_smoke_suite(directory: Path, *, overwrite: bool = False) -> Path:
+    """Create the smoke-test suite directory (currently an empty placeholder)."""
+    target = directory.expanduser()
+    if target.exists():
+        if not target.is_dir():
+            raise SampleError(f"{target} exists and is not a directory.")
+        if any(target.iterdir()) and not overwrite:
+            raise SampleError(
+                f"{target} already exists and is not empty; pass --force to overwrite."
+            )
+    target.mkdir(parents=True, exist_ok=True)
     return target

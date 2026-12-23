@@ -65,11 +65,13 @@ from cjobs.probe import (
 from cjobs.probe.login import get_slurm_partition_idle_cpus
 from cjobs.probe.report import build_probe_report
 from cjobs.samples import (
+    SUITE_DIRNAME,
     SampleError,
     attribution_note,
     list_samples,
     resolve_sample,
     write_sample,
+    write_smoke_suite,
 )
 from cjobs.schedulers import get_scheduler_backend
 from cjobs.software import (
@@ -140,7 +142,7 @@ doctor_app = typer.Typer(
     cls=CommandsFirstGroup,
 )
 sample_app = typer.Typer(
-    help="List or write ready-to-run sample XYZ inputs.",
+    help="List or write ready-to-run sample XYZ inputs and the smoke-test suite.",
     no_args_is_help=True,
     cls=CommandsFirstGroup,
 )
@@ -1409,6 +1411,37 @@ def sample_get(
             raise typer.Exit(code=1) from exc
         console.print(f"[green]Wrote:[/green] {path} ({sample.atoms} atoms)")
     console.print(f"[dim]{attribution_note()}[/dim]")
+
+
+@sample_app.command("suite")
+def sample_suite(
+    directory: Annotated[
+        Path,
+        typer.Option(
+            "--dir",
+            "-d",
+            help=f"Destination directory (defaults to ./{SUITE_DIRNAME}).",
+        ),
+    ] = Path(SUITE_DIRNAME),
+    overwrite: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            "-f",
+            help="Allow reusing a non-empty destination directory.",
+        ),
+    ] = False,
+) -> None:
+    """Create the smoke-test suite folder (placeholder until suite artifacts are bundled)."""
+    try:
+        target = write_smoke_suite(directory, overwrite=overwrite)
+    except SampleError as exc:
+        err_console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Created:[/green] {target}")
+    console.print(
+        "[dim]Smoke-test suite artifacts are not bundled yet; this currently creates an empty folder.[/dim]"
+    )
 
 
 # Shared parameter types for `cj gen <software>` (panel order follows declaration).

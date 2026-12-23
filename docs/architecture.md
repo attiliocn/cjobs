@@ -21,7 +21,7 @@ cj <menu> <action> --<mod> -> modify how the action runs
   - `cj software` -> help | `list [--software]`, `info <target>`, `add <alias> <software> <path>`, `remove <alias> [--yes/-y]`
   - `cj sources` -> help | `list`, `add <name> <path> [--remote] [--readonly]`, `remove <name> [--yes/-y]`, `sync [--source] [--dry-run]`
   - `cj modules` -> help | `list [filter]`
-  - `cj sample` -> help | `list`, `get <name> [--dir/-d, --force/-f, --all]`
+  - `cj sample` -> help | `list`, `get <name> [--dir/-d, --force/-f, --all]`, `suite [--dir/-d, --force/-f]`
   - `cj probe` -> help | `start [--no-compute, -P/--partition, ...]`
   - `cj init` -> help | `start [--profile/-p, --from-probe, --config]` (always interactive; `--non-interactive` removed)
   - `cj profiles` -> help | `path`, `show`, `use <name>`, `nuke [--yes/-y]`
@@ -96,7 +96,20 @@ cj <menu> <action> --<mod> -> modify how the action runs
 - Slurm headers distinguish MPI (`--ntasks=N` for ORCA) from OpenMP (`--ntasks=1` + `--cpus-per-task=N` for Gaussian, xTB, CREST, g-xTB).
 - `xtb`, `gxtb`, and `crest` merge stderr into their output file (`> <tool>.output 2>&1 &`, matching `main`) so normal-termination markers emitted on stderr are preserved in the primary output; `orca` and `gaussian` keep `2> stderr.log`.
 
-## 7. Development & Technical Debt
+## 7. `cj sample suite` Contract
+
+- **Command:** `cj sample suite [--dir/-d PATH] [--force/-f]` (2-level action alongside `list` and `get`; no `--software` filter — always delivers the full suite).
+- **Default folder:** `./cj_smoke-tests/`.
+- **Planned tree (currently delivered as an empty placeholder folder until artifacts are supplied):**
+  - `array/` and `sequential/` (root): lightweight xTB tests (smaller container) for `--mode array` and `--mode sequential`, kept outside `xtb/`, `orca/`, and `gaussian/`.
+  - `orca/` and `gaussian/`: `01_sp`, `02_opt`, `03_nbo`, `04_optts`, `05_optts_readhess`, plus `irc` *(future)*.
+  - `xtb/`: `01_opt_xyz`, `02_opt_input` (`--use-input`).
+  - `crest/`: `01_confsearch`, `02_confsearch_input` (`--use-input`), `03_qcg` (also checks for `xtbiff`).
+  - `gxtb/`: `01_sp`, `02_opt`.
+- **Content & verification:** each folder carries a `README.md` with suggested `cj gen ...` command(s), expected results for **manual** user verification (no `cj sample check`), and the `cjobs` version of its last update (`Last updated for cjobs vX.Y.Z`). Raw reference outputs are deferred until suite sizes are evaluated.
+- **Deferred (future):** `irc` (ORCA/Gaussian), an intentional failure test (`_failed.tar.gz`), and an optional runner script.
+
+## 8. Development & Technical Debt
 
 - **Local dev helper:** `scripts/dev-env.sh` (`bash`/`zsh`, direct `source` only — no symlink mode). Always resets `CJOBS_DEV_DIR` to `$PWD` and `CJOBS_CONFIG` to `$PWD/config.toml` on each `source`.
 - **Versioning & commits:** SemVer `2.0.0` + Conventional Commits (`!` and `BREAKING CHANGE:` for renames/removals).
