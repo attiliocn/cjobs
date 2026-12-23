@@ -89,6 +89,53 @@ Exported variables (reset on every `source` call):
 
 Architecture and CLI design contracts are documented in [`docs/architecture.md`](docs/architecture.md).
 
+## CLI Overview
+
+> Target 2-level command layout (`cj <menu> <action> [--<mod>]`). `sources`, `modules`, and `software remove`/`info` are tracked as the next CLI refactor (see [`docs/architecture.md`](docs/architecture.md)).
+
+```text
+cjobs (alias: cj)
+├── [Execution]
+│   └── gen                                                     # generate (and optionally submit) job scripts
+│       ├── orca                                                # ORCA job (auto-reads %pal/%maxcore, --mem-surplus)
+│       ├── gaussian                                            # Gaussian job
+│       ├── xtb                                                 # xTB job (--xtb-version, --flags, --use-input)
+│       ├── crest                                               # CREST job (--crest-version, --xtb-version, --standalone)
+│       └── gxtb                                                # standalone g-xTB job
+├── [Environment]
+│   ├── software                                                # manage software artifacts (.sif/binaries) and aliases
+│   │   ├── list [--software]                                   # list artifacts (optionally filtered by program)
+│   │   ├── info <target>                                       # show full metadata (.meta.toml) for an artifact
+│   │   ├── add <alias> <software> <path> [--kind] [--desc]     # register an alias
+│   │   └── remove <alias> [--yes/-y]                           # remove an alias from config
+│   ├── sources                                                 # manage persistent software/container sources
+│   │   ├── list                                                # list sources in priority order
+│   │   ├── add <name> <path> [--remote] [--readonly]           # register a source
+│   │   ├── remove <name> [--yes/-y]                            # remove a source from config
+│   │   └── sync [--source] [--dry-run]                         # sync rclone remotes
+│   ├── modules                                                 # inspect cluster environment modules
+│   │   └── list [filter]                                       # list available modules (`module avail`)
+│   └── sample                                                  # bundled XYZ geometries for quick smoke tests
+│       ├── list                                                # list samples, aliases, and license
+│       └── get [name]                                          # copy sample to disk (--all, --dir, --force)
+└── [Configuration]
+    ├── probe                                                   # map cluster structure and health
+    │   └── start [...]                                         # run probe (login + all partitions; writes .md and .json)
+    ├── init                                                    # create or update a cluster profile
+    │   └── start [...]                                         # interactive wizard (accepts --from-probe <json>)
+    ├── profiles                                                # inspect and switch profiles in config.toml
+    │   ├── path                                                # show config.toml path
+    │   ├── show                                                # show configured profiles and active profile
+    │   ├── use <name>                                          # set active profile
+    │   └── nuke [--yes/-y]                                     # delete config.toml (prompts for confirmation)
+    ├── doctor                                                  # validate configuration and login-node environment
+    │   └── start [...]                                         # run all checks
+    ├── version                                                 # print installed cjobs version
+    └── update                                                  # check and install updates via uv
+        ├── check [--ref]                                       # check for a newer version without installing
+        └── start [--ref]                                       # install update
+```
+
 ## Quick Start
 
 ### 1. Automated Cluster Mapping, Guided Setup & Validation
