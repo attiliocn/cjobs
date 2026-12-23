@@ -83,16 +83,16 @@ class SoftwareRecipe:
                         '    --bind="$PWD":"$PWD" \\\n'
                         '    --pwd "$PWD" \\\n'
                         '    "$stagedArtifact" \\\n'
-                        f'    xtb "$job"{flag_part} > xtb.output 2> stderr.log &'
+                        f'    xtb "$job"{flag_part} > xtb.output 2>&1 &'
                     )
                 return (
                     f"{container_runtime} run \\\n"
                     '    --bind="$PWD":"$PWD" \\\n'
                     '    "$stagedArtifact" \\\n'
                     '    "$PWD" \\\n'
-                    f'    xtb "$job"{flag_part} > xtb.output 2> stderr.log &'
+                    f'    xtb "$job"{flag_part} > xtb.output 2>&1 &'
                 )
-            return f'"$stagedArtifact" "$job"{flag_part} > xtb.output 2> stderr.log &'
+            return f'"$stagedArtifact" "$job"{flag_part} > xtb.output 2>&1 &'
 
         if self.name == "gxtb":
             flag_part = f" {flags}" if flags else ""
@@ -103,16 +103,16 @@ class SoftwareRecipe:
                         '    --bind="$PWD":"$PWD" \\\n'
                         '    --pwd "$PWD" \\\n'
                         '    "$stagedArtifact" \\\n'
-                        f'    gxtb "$job"{flag_part} > gxtb.output 2> stderr.log &'
+                        f'    gxtb "$job"{flag_part} > gxtb.output 2>&1 &'
                     )
                 return (
                     f"{container_runtime} run \\\n"
                     '    --bind="$PWD":"$PWD" \\\n'
                     '    "$stagedArtifact" \\\n'
                     '    "$PWD" \\\n'
-                    f'    gxtb "$job"{flag_part} > gxtb.output 2> stderr.log &'
+                    f'    gxtb "$job"{flag_part} > gxtb.output 2>&1 &'
                 )
-            return f'"$stagedArtifact" "$job"{flag_part} > gxtb.output 2> stderr.log &'
+            return f'"$stagedArtifact" "$job"{flag_part} > gxtb.output 2>&1 &'
 
         if self.name == "crest":
             user_tokens = list(tokens)
@@ -148,16 +148,16 @@ class SoftwareRecipe:
                         '    --bind="$PWD":"$PWD" \\\n'
                         '    --pwd "$PWD" \\\n'
                         '    "$stagedArtifact" \\\n'
-                        f"    crest {crest_args} > crest.output 2> stderr.log &"
+                        f"    crest {crest_args} > crest.output 2>&1 &"
                     )
                 return (
                     f"{container_runtime} run \\\n"
                     '    --bind="$PWD":"$PWD" \\\n'
                     '    "$stagedArtifact" \\\n'
                     '    "$PWD" \\\n'
-                    f"    crest {crest_args} > crest.output 2> stderr.log &"
+                    f"    crest {crest_args} > crest.output 2>&1 &"
                 )
-            return f'"$stagedArtifact" {crest_args} > crest.output 2> stderr.log &'
+            return f'"$stagedArtifact" {crest_args} > crest.output 2>&1 &'
 
         raise ValueError(f"Unsupported software recipe: {self.name}")
 
